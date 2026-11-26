@@ -1,9 +1,9 @@
 
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { JobData, BookingSummary, BookingCostDetails, Customer, ShippingLine } from '../types';
 import { BookingDetailModal } from '../components/BookingDetailModal';
 import { calculateBookingSummary, getPaginationRange } from '../utils';
-import { ChevronLeft, ChevronRight, Filter, MoreVertical, Eye, Edit, Anchor, DollarSign, Banknote, ShoppingBag, Search, AlertCircle } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronDown, Filter, MoreVertical, Eye, Edit, Anchor, DollarSign, Banknote, ShoppingBag, Search, AlertCircle, X } from 'lucide-react';
 import { MONTHS, YEARS } from '../constants';
 import { PaymentVoucherModal } from '../components/PaymentVoucherModal';
 import { PurchaseInvoiceModal } from '../components/PurchaseInvoiceModal';
@@ -33,6 +33,9 @@ export const BookingList: React.FC<BookingListProps> = ({
   const [filterYear, setFilterYear] = useState(''); // ADDED
   const [filterLine, setFilterLine] = useState('');
   const [filterBooking, setFilterBooking] = useState('');
+  const [showBookingList, setShowBookingList] = useState(false);
+  const [isTypingBookingSearch, setIsTypingBookingSearch] = useState(false);
+  const bookingDropdownRef = useRef<HTMLDivElement>(null);
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null); // State for highlighting row
   
@@ -57,6 +60,9 @@ export const BookingList: React.FC<BookingListProps> = ({
       if (activeMenuId && !(event.target as Element).closest('.action-menu-container')) {
         setActiveMenuId(null);
       }
+      if (bookingDropdownRef.current && !bookingDropdownRef.current.contains(event.target as Node)) {
+        setShowBookingList(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
@@ -66,11 +72,11 @@ export const BookingList: React.FC<BookingListProps> = ({
     setCurrentPage(1);
   }, [filterMonth, filterYear, filterLine, filterBooking]);
 
-  const bookingData = useMemo(() => {
+  const allFilteredBookings = useMemo(() => {
     // 1. Filter Jobs First
     let filteredJobs = jobs;
-    if (filterYear) filteredJobs = filteredJobs.filter(j => j.year === Number(filterYear));
-    if (filterMonth) filteredJobs = filteredJobs.filter(j => j.month === filterMonth);
+    if (filterYear) filteredJobs = filteredJobs.filter(j => Number(j.year) === Number(filterYear));
+    if (filterMonth) filteredJobs = filteredJobs.filter(j => String(j.month) === String(filterMonth));
     if (filterLine) filteredJobs = filteredJobs.filter(j => j.line === filterLine);
 
     // 2. Extract Booking IDs from filtered jobs
@@ -79,12 +85,7 @@ export const BookingList: React.FC<BookingListProps> = ({
     // 3. Calculate Summary using Filtered Jobs List
     // Note: calculateBookingSummary usually takes all jobs to find siblings, but here we want to respect the year.
     // If a booking spans years (unlikely but possible), this filters view to selected year only.
-    let summaries = bookingIds.map((id: string) => calculateBookingSummary(filteredJobs, id)).filter((b): b is BookingSummary => !!b);
-    
-    if (filterBooking) {
-      const searchLower = filterBooking.toLowerCase();
-      summaries = summaries.filter(s => String(s.bookingId || '').toLowerCase().includes(searchLower));
-    }
+    const summaries = bookingIds.map((id: string) => calculateBookingSummary(filteredJobs, id)).filter((b): b is BookingSummary => !!b);
 
     return summaries.sort((a, b) => {
       const yearDiff = Number(b.year) - Number(a.year);
@@ -97,7 +98,31 @@ export const BookingList: React.FC<BookingListProps> = ({
       const bookingB = String(b.bookingId || '').toLowerCase();
       return bookingA.localeCompare(bookingB);
     });
-  }, [jobs, filterMonth, filterYear, filterLine, filterBooking]);
+  }, [jobs, filterMonth, filterYear, filterLine]);
+
+  // Bookings in selected Year/Month/Line that have not created a Local Charge payment voucher
+  const unpaidLcBookings = useMemo(() => {
+    return allFilteredBookings.filter(b => {
+      const hasMainLcPayment = b.jobs.some(j => Boolean(j.amisPaymentDocNo && j.amisPaymentDocNo.trim()));
+      const hasAddLcPayment = (b.costDetails.additionalLocalCharges || []).some(item => Boolean(item.amisDocNo && item.amisDocNo.trim()));
+      return !hasMainLcPayment && !hasAddLcPayment;
+    });
+  }, [allFilteredBookings]);
+
+  const dropdownUnpaidLcBookings = useMemo(() => {
+    if (!isTypingBookingSearch || !filterBooking.trim()) return unpaidLcBookings;
+    const q = filterBooking.toLowerCase().trim();
+    return unpaidLcBookings.filter(b =>
+      String(b.bookingId || '').toLowerCase().includes(q) ||
+      String(b.line || '').toLowerCase().includes(q)
+    );
+  }, [unpaidLcBookings, filterBooking, isTypingBookingSearch]);
+
+  const bookingData = useMemo(() => {
+    if (!filterBooking) return allFilteredBookings;
+    const searchLower = filterBooking.toLowerCase();
+    return allFilteredBookings.filter(s => String(s.bookingId || '').toLowerCase().includes(searchLower));
+  }, [allFilteredBookings, filterBooking]);
 
   const totalPages = Math.ceil(bookingData.length / ITEMS_PER_PAGE);
   const paginatedData = bookingData.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE);
@@ -378,15 +403,90 @@ export const BookingList: React.FC<BookingListProps> = ({
           <p className="text-sm text-slate-500 mt-1">Danh sách tổng hợp Booking và chi tiết hóa đơn chi phí</p>
         </div>
         <div className="flex items-center space-x-3">
-           <div className="glass-panel px-4 py-2 flex items-center space-x-2 rounded-lg text-slate-700">
-               <Search className="w-4 h-4 text-slate-500" />
-               <input 
-                  type="text"
-                  placeholder="Tìm Booking..."
-                  value={filterBooking}
-                  onChange={(e) => setFilterBooking(e.target.value)}
-                  className="bg-transparent border-none text-sm font-medium focus:ring-0 outline-none w-32 md:w-48 placeholder-slate-400 text-slate-700"
-               />
+           <div ref={bookingDropdownRef} className="relative">
+               <div className="glass-panel px-3 py-2 flex items-center space-x-2 rounded-lg text-slate-700">
+                   <Search className="w-4 h-4 text-slate-500 shrink-0" />
+                   <input 
+                      type="text"
+                      placeholder="Tìm Booking..."
+                      value={filterBooking}
+                      onChange={(e) => {
+                        setFilterBooking(e.target.value);
+                        setIsTypingBookingSearch(true);
+                      }}
+                      className="bg-transparent border-none text-sm font-medium focus:ring-0 outline-none w-32 md:w-44 placeholder-slate-400 text-slate-700"
+                   />
+                   {filterBooking && (
+                     <button
+                       type="button"
+                       onClick={() => {
+                         setFilterBooking('');
+                         setIsTypingBookingSearch(false);
+                       }}
+                       className="text-slate-400 hover:text-slate-600 p-0.5 rounded transition-colors"
+                       title="Xóa tìm kiếm"
+                     >
+                       <X className="w-3.5 h-3.5" />
+                     </button>
+                   )}
+                   <button
+                     type="button"
+                     onClick={() => {
+                       setIsTypingBookingSearch(false);
+                       setShowBookingList(prev => !prev);
+                     }}
+                     className={`flex items-center gap-1 text-slate-500 hover:text-teal-700 p-0.5 rounded transition-colors ${showBookingList ? 'text-teal-700' : ''}`}
+                     title={`Danh sách Booking chưa tạo phiếu chi Local Charge (${unpaidLcBookings.length})`}
+                   >
+                     <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${unpaidLcBookings.length > 0 ? 'bg-red-100 text-red-600' : 'bg-slate-100 text-slate-400'}`}>
+                       {unpaidLcBookings.length}
+                     </span>
+                     <ChevronDown className={`w-4 h-4 transition-transform duration-150 ${showBookingList ? 'rotate-180' : ''}`} />
+                   </button>
+               </div>
+
+               {showBookingList && (
+                 <div className="absolute top-full left-0 mt-1.5 w-72 md:w-80 bg-white rounded-xl shadow-xl border border-slate-200 z-[70] overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+                   <div className="px-3 py-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+                     <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wide">
+                       Chưa tạo phiếu chi LC
+                     </span>
+                     <span className="text-[11px] font-bold text-red-600">
+                       {dropdownUnpaidLcBookings.length} booking
+                     </span>
+                   </div>
+                   <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
+                     {dropdownUnpaidLcBookings.length > 0 ? (
+                       dropdownUnpaidLcBookings.map((b) => (
+                         <button
+                           key={`${b.bookingId}-${b.year}-${b.month}`}
+                           type="button"
+                           onClick={() => {
+                             setFilterBooking(b.bookingId);
+                             setIsTypingBookingSearch(false);
+                             setShowBookingList(false);
+                           }}
+                           className={`w-full text-left px-3 py-2.5 hover:bg-teal-50 transition-colors flex items-center justify-between gap-2 text-xs ${filterBooking === b.bookingId ? 'bg-teal-50/70' : ''}`}
+                         >
+                           <div className="flex flex-col min-w-0">
+                             <span className="font-bold text-blue-700 truncate">{b.bookingId}</span>
+                             <span className="text-[11px] text-slate-500 truncate">
+                               T{b.month}/{b.year}{b.line ? ` • ${b.line}` : ''} • {b.jobCount} Job
+                             </span>
+                           </div>
+                           <span className="text-[11px] font-semibold text-red-600 shrink-0">
+                             {formatCurrency(b.totalCost)}
+                           </span>
+                         </button>
+                       ))
+                     ) : (
+                       <div className="px-4 py-6 text-center text-xs text-slate-400 italic">
+                         Không có booking nào chưa tạo phiếu chi Local Charge
+                       </div>
+                     )}
+                   </div>
+                 </div>
+               )}
            </div>
 
            <div className="glass-panel px-4 py-2 flex items-center space-x-2 rounded-lg text-slate-700">
