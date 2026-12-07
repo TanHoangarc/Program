@@ -99,6 +99,7 @@ async function startServer() {
     const UNC_DIR = path.join(ROOT_DIR, "UNC");
     const CVHC_ROOT = path.join(ROOT_DIR, "CVHC");
     const SIGN_DIR = path.join(ROOT_DIR, "Sign");
+    const SETTLEMENT_DIR = path.join(ROOT_DIR, "Settlement");
 
     // ======================================================
     // INIT DIRECTORIES & FILES
@@ -109,7 +110,8 @@ async function startServer() {
         INV_DIR,
         UNC_DIR,
         CVHC_ROOT,
-        SIGN_DIR
+        SIGN_DIR,
+        SETTLEMENT_DIR
     ].forEach(d => {
         if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
     });
@@ -127,7 +129,7 @@ async function startServer() {
             paymentRequests: [], deletedPaymentIds: [], nfc: [], 
             pending: [], staff: [], longHoangOrders: [],
             headerMessages: [], headerNotifications: [], headerUpdates: [],
-            customReceipts: [], deletedCustomReceiptIds: [], salaries: [], yearlyConfigs: {},
+            customReceipts: [], deletedCustomReceiptIds: [], salaries: [], investments: [], settlements: [], yearlyConfigs: {},
             lockedIds: [], processedRequestIds: []
         });
     }
@@ -167,7 +169,7 @@ async function startServer() {
                 paymentRequests: [], deletedPaymentIds: [], nfc: [], 
                 pending: [], staff: [], longHoangOrders: [],
                 headerMessages: [], headerNotifications: [], headerUpdates: [],
-                customReceipts: [], deletedCustomReceiptIds: [], salaries: [], yearlyConfigs: {},
+                customReceipts: [], deletedCustomReceiptIds: [], salaries: [], investments: [], settlements: [], yearlyConfigs: {},
                 lockedIds: [], processedRequestIds: []
             };
             
@@ -618,6 +620,8 @@ async function startServer() {
                 if (safeData.lockedIds) dbState.lockedIds = safeData.lockedIds;
                 if (safeData.processedRequestIds) dbState.processedRequestIds = safeData.processedRequestIds;
                 if (safeData.salaries) dbState.salaries = mergeLists(dbState.salaries || [], safeData.salaries);
+                if (Array.isArray(safeData.investments)) dbState.investments = safeData.investments;
+                if (Array.isArray(safeData.settlements)) dbState.settlements = safeData.settlements;
                 if (safeData.yearlyConfigs) dbState.yearlyConfigs = safeData.yearlyConfigs; 
                 if (safeData.longHoangOrders) dbState.longHoangOrders = mergeLists(dbState.longHoangOrders || [], safeData.longHoangOrders);
             } else if (isDocs) {
@@ -840,6 +844,45 @@ async function startServer() {
     app.post("/api/upload-stamp", createUpload(SIGN_DIR), (req, res) => {
         if (!req.file) return res.status(400).json({ success: false });
         res.json({ success: true, fileName: req.file.filename, url: `/sign/${req.file.filename}` });
+    });
+
+    app.post(["/api/upload-settlement", "/upload-settlement"], (req, res) => {
+        const uploadPdf = multer({
+            storage: multer.diskStorage({
+                destination: (_req, _file, cb) => cb(null, SETTLEMENT_DIR),
+                filename: (_req, file, cb) => {
+                    const original = Buffer.from(file.originalname, 'latin1').toString('utf8');
+                    const base = path.basename(original).replace(/[/\\?%*:|"<>]/g, "-");
+                    const uniqueName = `${Date.now()}_${base.toLowerCase().endsWith('.pdf') ? base : `${base}.pdf`}`;
+                    cb(null, uniqueName);
+                }
+            }),
+            fileFilter: (_req, file, cb) => {
+                const isPdf = file.mimetype === "application/pdf" || file.originalname.toLowerCase().endsWith(".pdf");
+                if (!isPdf) {
+                    cb(new Error("Chỉ chấp nhận tệp định dạng PDF (.pdf)"));
+                    return;
+                }
+                cb(null, true);
+            },
+            limits: { fileSize: 25 * 1024 * 1024 }
+        }).single("file");
+
+        uploadPdf(req, res, (err: any) => {
+            if (err) {
+                return res.status(400).json({ success: false, message: err.message || "Lỗi tải tệp PDF" });
+            }
+            if (!req.file) {
+                return res.status(400).json({ success: false, message: "Không có tệp PDF được chọn" });
+            }
+            const originalName = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
+            res.json({
+                success: true,
+                fileName: originalName,
+                storedName: req.file.filename,
+                url: `/uploads/Settlement/${encodeURIComponent(req.file.filename)}`
+            });
+        });
     });
 
     app.post("/api/upload-file", (req, res) => {

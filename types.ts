@@ -333,6 +333,43 @@ export interface SalaryRecord {
 }
 
 // ============================================================
+// INVESTMENT RECORD (ĐẦU TƯ SINH LỜI)
+// ============================================================
+export type InvestmentTerm = '1_week' | '2_weeks' | '3_weeks' | '1_month' | '2_months';
+
+export type InvestmentStatus = 'pending' | 'interest_received' | 'withdrawn';
+
+export interface InvestmentRecord {
+  id: string;
+  depositDate: string; // YYYY-MM-DD
+  amount: number;
+  term: InvestmentTerm;
+  collectionDate: string; // YYYY-MM-DD
+  expectedProfit: number;
+  status: InvestmentStatus;
+  note?: string;
+  parentId?: string;
+  createdAt?: string;
+}
+
+// ============================================================
+// SETTLEMENT RECORD (QUYẾT TOÁN HOÁ ĐƠN)
+// ============================================================
+export type SettlementStatus = 'unsettled' | 'settled';
+
+export interface SettlementRecord {
+  id: string;
+  content: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  pdfFileName?: string;
+  pdfUrl?: string;
+  status: SettlementStatus;
+  employee: string;
+  createdAt?: string;
+}
+
+// ============================================================
 // YEARLY PROFIT CONFIG
 // ============================================================
 export interface YearlyConfig {

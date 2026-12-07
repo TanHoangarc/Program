@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Bell, Settings, User, LogOut, Menu, MessageSquare, Clock, FileSpreadsheet, Briefcase, Coins, TrendingUp, RefreshCw, Wallet, Info, FileUp, Key, Users, Camera, Upload, X, Check, Shield } from 'lucide-react';
+import { Bell, Settings, User, LogOut, Menu, MessageSquare, Clock, FileSpreadsheet, Briefcase, Coins, PiggyBank, Receipt, TrendingUp, RefreshCw, Wallet, Info, FileUp, Key, Users, Camera, Upload, X, Check, Shield } from 'lucide-react';
 import { UserAccount, HeaderMessage, HeaderNotification, PaymentRequest } from '../types';
 import { MONTHS, YEARS } from '../constants';
 import { getUserAvatar, setUserAvatar, getRoleBadge, PRESET_AVATARS, registerUserHeartbeat, getOnlineUsers, subscribeToOnlineUsers, OnlineUser } from '../utils/userAvatar';
@@ -423,6 +423,18 @@ export const Header: React.FC<HeaderProps> = ({
                       className="w-full text-left px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2 transition-colors"
                     >
                       <Coins className="w-4 h-4 text-amber-500" /> Quản lý lương
+                    </button>
+                    <button 
+                      onClick={() => { onNavigate?.('investment'); setActiveDropdown(null); }}
+                      className="w-full text-left px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2 transition-colors"
+                    >
+                      <PiggyBank className="w-4 h-4 text-emerald-600" /> Đầu tư
+                    </button>
+                    <button 
+                      onClick={() => { onNavigate?.('settlement'); setActiveDropdown(null); }}
+                      className="w-full text-left px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2 transition-colors"
+                    >
+                      <Receipt className="w-4 h-4 text-blue-600" /> Quyết toán
                     </button>
                     <button 
                       onClick={() => { onNavigate?.('yearly-profit'); setActiveDropdown(null); }}

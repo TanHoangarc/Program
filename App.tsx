@@ -15,6 +15,8 @@ import { PaymentPage } from './pages/PaymentPage';
 import { CVHCPage } from './pages/CVHCPage';
 import { AutoDebitNote } from './pages/AutoDebitNote';
 import { SalaryPage } from './pages/SalaryPage';
+import { InvestmentPage } from './pages/InvestmentPage';
+import { SettlementPage } from './pages/SettlementPage';
 import { ToolAI } from './pages/ToolAI'; 
 import { NFCPage } from './pages/NFCPage'; 
 import { BankPage } from './pages/BankPage';
@@ -31,7 +33,7 @@ import { useNotification } from './contexts/NotificationContext';
 import axios from 'axios';
 import { removeUserHeartbeat, registerUserHeartbeat, setUserAvatar, getUserAvatar } from './utils/userAvatar';
 
-import { JobData, Customer, ShippingLine, UserAccount, PaymentRequest, SalaryRecord, WebNfcProfile, YearlyConfig, INITIAL_JOB, HeaderMessage, HeaderNotification } from './types';
+import { JobData, Customer, ShippingLine, UserAccount, PaymentRequest, SalaryRecord, InvestmentRecord, SettlementRecord, WebNfcProfile, YearlyConfig, INITIAL_JOB, HeaderMessage, HeaderNotification } from './types';
 import { MOCK_DATA, MOCK_CUSTOMERS, MOCK_SHIPPING_LINES, BASE_URL_PREFIX } from './constants';
 
 // --- SECURITY CONFIGURATION ---
@@ -109,7 +111,7 @@ const App: React.FC = () => {
   const [sessionError, setSessionError] = useState('');
 
   // --- APP STATE ---
-  const [currentPage, setCurrentPage] = useState<'entry' | 'reports' | 'debt' | 'booking' | 'demurrage' | 'amis-thu' | 'amis-chi' | 'amis-ban' | 'amis-mua' | 'data-lines' | 'data-customers' | 'system' | 'lookup' | 'payment' | 'cvhc' | 'debit-note' | 'salary' | 'tool-ai' | 'nfc' | 'bank-tcb' | 'bank-mb' | 'yearly-profit' | 'api-keys'>(() => {
+  const [currentPage, setCurrentPage] = useState<'entry' | 'reports' | 'debt' | 'booking' | 'demurrage' | 'amis-thu' | 'amis-chi' | 'amis-ban' | 'amis-mua' | 'data-lines' | 'data-customers' | 'system' | 'lookup' | 'payment' | 'cvhc' | 'debit-note' | 'salary' | 'investment' | 'settlement' | 'tool-ai' | 'nfc' | 'bank-tcb' | 'bank-mb' | 'yearly-profit' | 'api-keys'>(() => {
       try {
           const savedUserStr = localStorage.getItem('kb_user') || sessionStorage.getItem('kb_user');
           if (savedUserStr) {
@@ -676,6 +678,26 @@ const App: React.FC = () => {
       }
   });
 
+  // --- INVESTMENT STATE (ĐẦU TƯ SINH LỜI) ---
+  const [investments, setInvestments] = useState<InvestmentRecord[]>(() => {
+      try {
+          const saved = localStorage.getItem('kb_investments');
+          return saved ? JSON.parse(saved) : [];
+      } catch {
+          return [];
+      }
+  });
+
+  // --- SETTLEMENT STATE (QUYẾT TOÁN HOÁ ĐƠN) ---
+  const [settlements, setSettlements] = useState<SettlementRecord[]>(() => {
+      try {
+          const saved = localStorage.getItem('kb_settlements');
+          return saved ? JSON.parse(saved) : [];
+      } catch {
+          return [];
+      }
+  });
+
   // --- YEARLY CONFIG STATE (PROFIT PAGE) ---
   const [yearlyConfigs, setYearlyConfigs] = useState<YearlyConfig[]>(() => {
       try {
@@ -892,6 +914,16 @@ const App: React.FC = () => {
       setSalaries(newSalaries);
   };
 
+  // --- INVESTMENT HANDLERS ---
+  const handleUpdateInvestments = (newInvestments: InvestmentRecord[]) => {
+      setInvestments(newInvestments);
+  };
+
+  // --- SETTLEMENT HANDLERS ---
+  const handleUpdateSettlements = (newSettlements: SettlementRecord[]) => {
+      setSettlements(newSettlements);
+  };
+
   // --- YEARLY CONFIG HANDLERS ---
   const handleUpdateYearlyConfig = (config: YearlyConfig) => {
       setYearlyConfigs(prev => {
@@ -1048,6 +1080,8 @@ const App: React.FC = () => {
             lines: [...lines],
             customReceipts: [...customReceipts],
             salaries: [...salaries], 
+            investments: [...investments],
+            settlements: [...settlements],
             yearlyConfigs: [...yearlyConfigs],
             lockedIds: Array.from(lockedIds) 
         };
@@ -1145,6 +1179,8 @@ const App: React.FC = () => {
       const incLines = Array.isArray(incomingData.lines) ? incomingData.lines : (incomingData.data?.lines || incomingData.payload?.lines || []);
       const incReceipts = Array.isArray(incomingData.customReceipts) ? incomingData.customReceipts : (incomingData.data?.customReceipts || incomingData.payload?.customReceipts || []);
       const incSalaries = Array.isArray(incomingData.salaries) ? incomingData.salaries : (incomingData.data?.salaries || incomingData.payload?.salaries || []);
+      const incInvestments = Array.isArray(incomingData.investments) ? incomingData.investments : (incomingData.data?.investments || incomingData.payload?.investments || []);
+      const incSettlements = Array.isArray(incomingData.settlements) ? incomingData.settlements : (incomingData.data?.settlements || incomingData.payload?.settlements || []);
       const incConfigs = Array.isArray(incomingData.yearlyConfigs) ? incomingData.yearlyConfigs : (incomingData.data?.yearlyConfigs || incomingData.payload?.yearlyConfigs || []);
 
       setJobs(prev => sanitizeData(mergeArrays(prev, incJobs)));
@@ -1153,6 +1189,8 @@ const App: React.FC = () => {
       setLines(prev => mergeArrays(prev, incLines));
       setCustomReceipts(prev => mergeArrays(prev, incReceipts));
       setSalaries(prev => mergeArrays(prev, incSalaries));
+      if (incInvestments.length > 0) setInvestments(prev => mergeArrays(prev, incInvestments));
+      if (incSettlements.length > 0) setSettlements(prev => mergeArrays(prev, incSettlements));
       setYearlyConfigs(prev => {
           const newConfigs = [...prev];
           incConfigs.forEach((c: YearlyConfig) => {
@@ -1292,6 +1330,14 @@ const App: React.FC = () => {
 
         if (data.salaries && Array.isArray(data.salaries)) {
             setSalaries(data.salaries);
+        }
+
+        if (data.investments && Array.isArray(data.investments)) {
+            setInvestments(data.investments);
+        }
+
+        if (data.settlements && Array.isArray(data.settlements)) {
+            setSettlements(data.settlements);
         }
 
         if (data.yearlyConfigs && Array.isArray(data.yearlyConfigs)) {
@@ -1440,6 +1486,8 @@ const App: React.FC = () => {
           data.customReceipts = customReceipts;
           data.deletedCustomReceiptIds = Array.from(deletedCustomReceiptIds);
           data.salaries = salaries;
+          data.investments = investments;
+          data.settlements = settlements;
           data.yearlyConfigs = yearlyConfigs;
           data.paymentRequests = paymentRequests;
       } else if (currentUser.role === 'Docs') {
@@ -1506,7 +1554,7 @@ const App: React.FC = () => {
     }, delay); 
 
     return () => clearTimeout(timeoutId);
-  }, [jobs, paymentRequests, customers, lines, lockedIds, customReceipts, deletedCustomReceiptIds, localDeletedIds, salaries, yearlyConfigs, systemPopupContent, isServerAvailable, currentUser]);
+  }, [jobs, paymentRequests, customers, lines, lockedIds, customReceipts, deletedCustomReceiptIds, localDeletedIds, salaries, investments, settlements, yearlyConfigs, systemPopupContent, isServerAvailable, currentUser]);
 
   // Guard for role Cus (CSKH): strictly confined to Tra cứu, Debit note, Tool AI
   useEffect(() => {
@@ -1525,6 +1573,8 @@ const App: React.FC = () => {
   useEffect(() => { localStorage.setItem("logistics_users_v1", JSON.stringify(users)); }, [users]);
   useEffect(() => { localStorage.setItem('amis_custom_receipts', JSON.stringify(customReceipts)); }, [customReceipts]);
   useEffect(() => { localStorage.setItem('kb_salaries', JSON.stringify(salaries)); }, [salaries]);
+  useEffect(() => { localStorage.setItem('kb_investments', JSON.stringify(investments)); }, [investments]);
+  useEffect(() => { localStorage.setItem('kb_settlements', JSON.stringify(settlements)); }, [settlements]);
   useEffect(() => { localStorage.setItem('kb_nfc_profiles', JSON.stringify(nfcProfiles)); }, [nfcProfiles]);
   useEffect(() => { localStorage.setItem('kb_yearly_configs', JSON.stringify(yearlyConfigs)); }, [yearlyConfigs]);
 
@@ -1688,6 +1738,8 @@ const App: React.FC = () => {
                             setCustomReceipts(serverData.customReceipts.filter((r: any) => !allDeletedIds.has(String(r.id).trim())));
                         }
                         if (serverData.salaries) setSalaries(serverData.salaries);
+                        if (Array.isArray(serverData.investments)) setInvestments(serverData.investments);
+                        if (Array.isArray(serverData.settlements)) setSettlements(serverData.settlements);
                         if (serverData.yearlyConfigs) {
                             setYearlyConfigs(serverData.yearlyConfigs);
                             const popupConfig = serverData.yearlyConfigs.find((c: any) => c.year === 9999);
@@ -2052,6 +2104,21 @@ const App: React.FC = () => {
                 <SalaryPage 
                     salaries={salaries}
                     onUpdateSalaries={handleUpdateSalaries}
+                />
+            )}
+
+            {currentPage === 'investment' && (
+                <InvestmentPage 
+                    investments={investments}
+                    onUpdateInvestments={handleUpdateInvestments}
+                />
+            )}
+
+            {currentPage === 'settlement' && (
+                <SettlementPage 
+                    settlements={settlements}
+                    onUpdateSettlements={handleUpdateSettlements}
+                    employeeSuggestions={users.map(u => u.displayName || u.username)}
                 />
             )}
 
