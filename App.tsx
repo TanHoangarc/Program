@@ -59,6 +59,45 @@ const DEFAULT_USERS: UserAccount[] = [
 ];
 
 const AUTH_CHANNEL_NAME = 'kimberry_auth_channel';
+const INVESTMENTS_CONFIG_YEAR = 9998;
+const SETTLEMENTS_CONFIG_YEAR = 9997;
+
+const parseBackupListFromServer = <T,>(
+  configs: any,
+  sentinelYear: number,
+  topLevelList: any
+): T[] | null => {
+  if (Array.isArray(configs)) {
+    const entry = configs.find((c: any) => c && c.year === sentinelYear);
+    if (entry && typeof entry.note === 'string') {
+      try {
+        const parsed = JSON.parse(entry.note);
+        if (Array.isArray(parsed)) return parsed as T[];
+      } catch {
+        // Fall through to top-level array
+      }
+    }
+  }
+  if (Array.isArray(topLevelList)) {
+    return topLevelList as T[];
+  }
+  return null;
+};
+
+const upsertSentinelConfig = (
+  configs: YearlyConfig[],
+  sentinelYear: number,
+  items: any[]
+): YearlyConfig[] => {
+  const serialized = JSON.stringify(items);
+  const exists = configs.some((c) => c.year === sentinelYear);
+  if (exists) {
+    return configs.map((c) =>
+      c.year === sentinelYear ? { ...c, note: serialized } : c
+    );
+  }
+  return [...configs, { year: sentinelYear, exchangeRate: 23500, tax: 0, note: serialized }];
+};
 
 interface SyncCvhcChoiceModalProps {
   isOpen: boolean;
@@ -678,31 +717,20 @@ const App: React.FC = () => {
       }
   });
 
-  // --- INVESTMENT STATE (ĐẦU TƯ SINH LỜI) ---
-  const [investments, setInvestments] = useState<InvestmentRecord[]>(() => {
-      try {
-          const saved = localStorage.getItem('kb_investments');
-          return saved ? JSON.parse(saved) : [];
-      } catch {
-          return [];
-      }
-  });
+  // --- INVESTMENT STATE (ĐẦU TƯ SINH LỜI - CHỈ ĐỒNG BỘ TỪ SERVER BACKUP, KHÔNG LƯU LOCAL) ---
+  const [investments, setInvestments] = useState<InvestmentRecord[]>([]);
 
-  // --- SETTLEMENT STATE (QUYẾT TOÁN HOÁ ĐƠN) ---
-  const [settlements, setSettlements] = useState<SettlementRecord[]>(() => {
-      try {
-          const saved = localStorage.getItem('kb_settlements');
-          return saved ? JSON.parse(saved) : [];
-      } catch {
-          return [];
-      }
-  });
+  // --- SETTLEMENT STATE (QUYẾT TOÁN HOÁ ĐƠN - CHỈ ĐỒNG BỘ TỪ SERVER BACKUP, KHÔNG LƯU LOCAL) ---
+  const [settlements, setSettlements] = useState<SettlementRecord[]>([]);
 
   // --- YEARLY CONFIG STATE (PROFIT PAGE) ---
   const [yearlyConfigs, setYearlyConfigs] = useState<YearlyConfig[]>(() => {
       try {
           const saved = localStorage.getItem('kb_yearly_configs');
-          return saved ? JSON.parse(saved) : [];
+          const parsed = saved ? JSON.parse(saved) : [];
+          return Array.isArray(parsed)
+              ? parsed.filter((c: any) => c?.year !== INVESTMENTS_CONFIG_YEAR && c?.year !== SETTLEMENTS_CONFIG_YEAR)
+              : [];
       } catch {
           return [];
       }
@@ -917,11 +945,13 @@ const App: React.FC = () => {
   // --- INVESTMENT HANDLERS ---
   const handleUpdateInvestments = (newInvestments: InvestmentRecord[]) => {
       setInvestments(newInvestments);
+      setYearlyConfigs(prev => upsertSentinelConfig(prev, INVESTMENTS_CONFIG_YEAR, newInvestments));
   };
 
   // --- SETTLEMENT HANDLERS ---
   const handleUpdateSettlements = (newSettlements: SettlementRecord[]) => {
       setSettlements(newSettlements);
+      setYearlyConfigs(prev => upsertSentinelConfig(prev, SETTLEMENTS_CONFIG_YEAR, newSettlements));
   };
 
   // --- YEARLY CONFIG HANDLERS ---
@@ -1252,7 +1282,7 @@ const App: React.FC = () => {
     const fetchServerData = async () => {
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 2000); 
+        const timeoutId = setTimeout(() => controller.abort(), 5000); 
 
         // Fetch BOTH general data and NFC data
         const [dataRes, nfcRes, headerRes] = await Promise.all([
@@ -1332,20 +1362,70 @@ const App: React.FC = () => {
             setSalaries(data.salaries);
         }
 
-        if (data.investments && Array.isArray(data.investments)) {
-            setInvestments(data.investments);
-        }
+        const serverInvestments = parseBackupListFromServer<InvestmentRecord>(
+            data.yearlyConfigs,
+            INVESTMENTS_CONFIG_YEAR,
+            data.investments
+        );
+        const serverSettlements = parseBackupListFromServer<SettlementRecord>(
+            data.yearlyConfigs,
+            SETTLEMENTS_CONFIG_YEAR,
+            data.settlements
+        );
 
-        if (data.settlements && Array.isArray(data.settlements)) {
-            setSettlements(data.settlements);
-        }
+        let resolvedInvestments = serverInvestments || [];
+        let resolvedSettlements = serverSettlements || [];
+        let migratedLocalToBackup = false;
+
+        // One-time migration if user had unsynced local records before backup sync was enabled
+        try {
+            if (serverInvestments === null) {
+                const legacyInvRaw = localStorage.getItem('kb_investments');
+                if (legacyInvRaw) {
+                    const parsed = JSON.parse(legacyInvRaw);
+                    if (Array.isArray(parsed) && parsed.length > 0) {
+                        resolvedInvestments = parsed;
+                        migratedLocalToBackup = true;
+                    }
+                }
+            }
+            localStorage.removeItem('kb_investments');
+        } catch {}
+
+        try {
+            if (serverSettlements === null) {
+                const legacyStlRaw = localStorage.getItem('kb_settlements');
+                if (legacyStlRaw) {
+                    const parsed = JSON.parse(legacyStlRaw);
+                    if (Array.isArray(parsed) && parsed.length > 0) {
+                        resolvedSettlements = parsed;
+                        migratedLocalToBackup = true;
+                    }
+                }
+            }
+            localStorage.removeItem('kb_settlements');
+        } catch {}
+
+        setInvestments(resolvedInvestments);
+        setSettlements(resolvedSettlements);
 
         if (data.yearlyConfigs && Array.isArray(data.yearlyConfigs)) {
-            setYearlyConfigs(data.yearlyConfigs);
-            const popupConfig = data.yearlyConfigs.find((c: any) => c.year === 9999);
+            let nextConfigs: YearlyConfig[] = data.yearlyConfigs;
+            if (migratedLocalToBackup) {
+                nextConfigs = upsertSentinelConfig(nextConfigs, INVESTMENTS_CONFIG_YEAR, resolvedInvestments);
+                nextConfigs = upsertSentinelConfig(nextConfigs, SETTLEMENTS_CONFIG_YEAR, resolvedSettlements);
+            }
+            setYearlyConfigs(nextConfigs);
+            const popupConfig = nextConfigs.find((c: any) => c.year === 9999);
             if (popupConfig && popupConfig.note !== undefined) {
                 setSystemPopupContent(popupConfig.note);
             }
+        } else if (migratedLocalToBackup) {
+            setYearlyConfigs(prev => {
+                let next = upsertSentinelConfig(prev, INVESTMENTS_CONFIG_YEAR, resolvedInvestments);
+                next = upsertSentinelConfig(next, SETTLEMENTS_CONFIG_YEAR, resolvedSettlements);
+                return next;
+            });
         }
 
         setIsInitialSyncDone(true);
@@ -1488,7 +1568,9 @@ const App: React.FC = () => {
           data.salaries = salaries;
           data.investments = investments;
           data.settlements = settlements;
-          data.yearlyConfigs = yearlyConfigs;
+          let syncedYearlyConfigs = upsertSentinelConfig(yearlyConfigs, INVESTMENTS_CONFIG_YEAR, investments);
+          syncedYearlyConfigs = upsertSentinelConfig(syncedYearlyConfigs, SETTLEMENTS_CONFIG_YEAR, settlements);
+          data.yearlyConfigs = syncedYearlyConfigs;
           data.paymentRequests = paymentRequests;
       } else if (currentUser.role === 'Docs') {
           // Docs only updates these
@@ -1573,10 +1655,13 @@ const App: React.FC = () => {
   useEffect(() => { localStorage.setItem("logistics_users_v1", JSON.stringify(users)); }, [users]);
   useEffect(() => { localStorage.setItem('amis_custom_receipts', JSON.stringify(customReceipts)); }, [customReceipts]);
   useEffect(() => { localStorage.setItem('kb_salaries', JSON.stringify(salaries)); }, [salaries]);
-  useEffect(() => { localStorage.setItem('kb_investments', JSON.stringify(investments)); }, [investments]);
-  useEffect(() => { localStorage.setItem('kb_settlements', JSON.stringify(settlements)); }, [settlements]);
   useEffect(() => { localStorage.setItem('kb_nfc_profiles', JSON.stringify(nfcProfiles)); }, [nfcProfiles]);
-  useEffect(() => { localStorage.setItem('kb_yearly_configs', JSON.stringify(yearlyConfigs)); }, [yearlyConfigs]);
+  useEffect(() => {
+    const localOnlyConfigs = yearlyConfigs.filter(
+      (c) => c.year !== INVESTMENTS_CONFIG_YEAR && c.year !== SETTLEMENTS_CONFIG_YEAR
+    );
+    localStorage.setItem('kb_yearly_configs', JSON.stringify(localOnlyConfigs));
+  }, [yearlyConfigs]);
 
   // FAST REALTIME PAYMENT SYNC:
   // Fetches latest payment requests from server (checking lightweight endpoint first)
@@ -1738,8 +1823,18 @@ const App: React.FC = () => {
                             setCustomReceipts(serverData.customReceipts.filter((r: any) => !allDeletedIds.has(String(r.id).trim())));
                         }
                         if (serverData.salaries) setSalaries(serverData.salaries);
-                        if (Array.isArray(serverData.investments)) setInvestments(serverData.investments);
-                        if (Array.isArray(serverData.settlements)) setSettlements(serverData.settlements);
+                        const syncedInvestments = parseBackupListFromServer<InvestmentRecord>(
+                            serverData.yearlyConfigs,
+                            INVESTMENTS_CONFIG_YEAR,
+                            serverData.investments
+                        );
+                        if (syncedInvestments !== null) setInvestments(syncedInvestments);
+                        const syncedSettlements = parseBackupListFromServer<SettlementRecord>(
+                            serverData.yearlyConfigs,
+                            SETTLEMENTS_CONFIG_YEAR,
+                            serverData.settlements
+                        );
+                        if (syncedSettlements !== null) setSettlements(syncedSettlements);
                         if (serverData.yearlyConfigs) {
                             setYearlyConfigs(serverData.yearlyConfigs);
                             const popupConfig = serverData.yearlyConfigs.find((c: any) => c.year === 9999);

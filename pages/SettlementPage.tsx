@@ -57,14 +57,6 @@ const parseInputAmount = (val: string): number => {
   return digits ? Number(digits) : 0;
 };
 
-const readFileAsDataUrl = (file: File): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Không thể đọc tệp PDF'));
-    reader.readAsDataURL(file);
-  });
-
 export const SettlementPage: React.FC<SettlementPageProps> = ({
   settlements,
   onUpdateSettlements,
@@ -245,66 +237,60 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({
 
     setIsUploadingPdf(true);
     try {
-      // 1. Try local Express upload endpoint first (same-origin)
-      const localForm = new FormData();
-      localForm.append('file', file);
       let uploadedUrl = '';
       let uploadedName = file.name;
 
+      // 1. Prioritize central backup server (api.kimberry.id.vn) so PDF is accessible across all devices
       try {
-        const res = await fetch('/api/upload-settlement', {
+        const remoteForm = new FormData();
+        const safeRemoteName = `${Date.now()}_${file.name.replace(/[/\\?%*:|"<>#\s]+/g, '_')}`;
+        remoteForm.append('folderPath', 'Settlement');
+        remoteForm.append('fileName', safeRemoteName);
+        remoteForm.append('file', file);
+        const res = await fetch(`${REMOTE_BACKEND_URL}/upload-file`, {
           method: 'POST',
-          body: localForm
+          body: remoteForm
         });
         if (res.ok) {
           const data = await res.json();
           if (data?.success && data?.url) {
-            uploadedUrl = data.url;
-            uploadedName = data.fileName || file.name;
+            uploadedUrl = data.url.startsWith('http')
+              ? data.url
+              : `${REMOTE_BACKEND_URL}${data.url.startsWith('/') ? '' : '/'}${data.url}`;
+            uploadedName = file.name;
           }
         }
       } catch {
-        // Fallback below
+        // Fallback to local server endpoint below
       }
 
-      // 2. Fallback to remote Kimberry backend if same-origin endpoint unavailable
+      // 2. Fallback to same-origin Express upload endpoint
       if (!uploadedUrl) {
         try {
-          const remoteForm = new FormData();
-          const safeRemoteName = `${Date.now()}_${file.name.replace(/[/\\?%*:|"<>]/g, '-')}`;
-          remoteForm.append('folderPath', 'Settlement');
-          remoteForm.append('fileName', safeRemoteName);
-          remoteForm.append('file', file);
-          const res = await fetch(`${REMOTE_BACKEND_URL}/upload-file`, {
+          const localForm = new FormData();
+          localForm.append('file', file);
+          const res = await fetch('/api/upload-settlement', {
             method: 'POST',
-            body: remoteForm
+            body: localForm
           });
           if (res.ok) {
             const data = await res.json();
             if (data?.success && data?.url) {
-              uploadedUrl = data.url.startsWith('http')
-                ? data.url
-                : `${REMOTE_BACKEND_URL}${data.url.startsWith('/') ? '' : '/'}${data.url}`;
-              uploadedName = file.name;
+              uploadedUrl = data.url;
+              uploadedName = data.fileName || file.name;
             }
           }
         } catch {
-          // Fallback below
+          // Handled below
         }
       }
 
-      // 3. Offline fallback: inline Data URL for small PDFs (<= 4MB)
       if (!uploadedUrl) {
-        if (file.size <= 4 * 1024 * 1024) {
-          uploadedUrl = await readFileAsDataUrl(file);
-          uploadedName = file.name;
-        } else {
-          await alert(
-            'Không thể tải tệp PDF lên máy chủ. Vui lòng thử lại với tệp nhỏ hơn 4MB hoặc kiểm tra kết nối.',
-            'Lỗi tải tệp'
-          );
-          return;
-        }
+        await alert(
+          'Không thể tải tệp PDF lên máy chủ backup. Vui lòng kiểm tra kết nối mạng và thử lại.',
+          'Lỗi tải tệp'
+        );
+        return;
       }
 
       setPdfFileName(uploadedName);

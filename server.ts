@@ -747,6 +747,9 @@ async function startServer() {
             dbState.customers = mergeLists(dbState.customers || [], fullData.customers || []);
             dbState.lines = mergeLists(dbState.lines || [], fullData.lines || []);
             
+            if (fullData.salaries) dbState.salaries = mergeLists(dbState.salaries || [], fullData.salaries);
+            if (Array.isArray(fullData.investments)) dbState.investments = fullData.investments;
+            if (Array.isArray(fullData.settlements)) dbState.settlements = fullData.settlements;
             if (fullData.yearlyConfigs) dbState.yearlyConfigs = fullData.yearlyConfigs;
             if (fullData.paymentRequests) {
                 dbState.paymentRequests = mergePaymentRequests(dbState.paymentRequests || [], fullData.paymentRequests);
