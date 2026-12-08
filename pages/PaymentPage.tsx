@@ -201,10 +201,83 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uncInputRef = useRef<HTMLInputElement>(null);
 
+  const getPaymentDateStr = (dateStr?: string) => {
+    if (!dateStr) return '';
+    const trimmed = String(dateStr).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    try {
+      const d = new Date(trimmed);
+      if (!isNaN(d.getTime())) {
+        const year = d.getFullYear();
+        const month = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+      }
+    } catch (e) {}
+    return trimmed.slice(0, 10);
+  };
+
+  const getRequestEffectiveDate = (r: PaymentRequest): string => {
+    if (r.status === 'completed') {
+      return getPaymentDateStr(r.completedAt || r.createdAt);
+    }
+    return getPaymentDateStr(r.createdAt || r.completedAt);
+  };
+
+  const extractPreferredDemurrageIndex = (r: PaymentRequest): number | null => {
+    if (typeof r.orderIndex === 'number' && r.orderIndex > 0) return r.orderIndex;
+    const matchUnc = (r.uncFileName || '').match(/-(\d+)\.[^.]+$/);
+    if (matchUnc) return parseInt(matchUnc[1], 10);
+    const matchInv = (r.invoiceFileName || '').match(/-(\d+)\.[^.]+$/);
+    if (matchInv) return parseInt(matchInv[1], 10);
+    return null;
+  };
+
   // ============================================================
+  // DEMURRAGE ORDER INDEX HELPER (Tự động đánh số #1, #2, #3... cho Demurrage cùng booking trong cùng 1 ngày)
   // ============================================================
-  // DEMURRAGE ORDER INDEX HELPER (Tự động đánh số -1, -2... cho Gia Hạn cùng booking trong ngày)
-  // ============================================================
+  const getUsedDemurrageIndices = (
+    bookingStr: string,
+    targetDateStr: string,
+    currentRequests: PaymentRequest[],
+    excludeRequestId?: string
+  ): Set<number> => {
+    const cleanBk = String(bookingStr || '').trim().toUpperCase();
+    const usedIndices = new Set<number>();
+    if (!cleanBk || !targetDateStr) return usedIndices;
+
+    const matchedSameDay = currentRequests
+      .filter(r => {
+        if (excludeRequestId && r.id === excludeRequestId) return false;
+        const rBk = (r.booking || '').trim().toUpperCase();
+        if (rBk !== cleanBk) return false;
+        const isDem = (r.type || '').toLowerCase().includes('demur');
+        if (!isDem) return false;
+        return getRequestEffectiveDate(r) === targetDateStr;
+      })
+      .sort((a, b) => {
+        // Completed requests claim slots before pending ones, ordered chronologically
+        if (a.status !== b.status) return a.status === 'completed' ? -1 : 1;
+        const tA = new Date(a.completedAt || a.createdAt || 0).getTime();
+        const tB = new Date(b.completedAt || b.createdAt || 0).getTime();
+        if (tA !== tB) return tA - tB;
+        return String(a.id).localeCompare(String(b.id));
+      });
+
+    matchedSameDay.forEach(r => {
+      const preferred = extractPreferredDemurrageIndex(r);
+      if (preferred && !usedIndices.has(preferred)) {
+        usedIndices.add(preferred);
+      } else {
+        let slot = 1;
+        while (usedIndices.has(slot)) slot++;
+        usedIndices.add(slot);
+      }
+    });
+
+    return usedIndices;
+  };
+
   const getDemurrageOrderIndex = (
     bookingStr: string,
     targetDateStr: string,
@@ -214,38 +287,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
     const cleanBk = String(bookingStr || '').trim().toUpperCase();
     if (!cleanBk) return 1;
 
-    const matched = currentRequests.filter(r => {
-      if (excludeRequestId && r.id === excludeRequestId) return false;
-      const rBk = (r.booking || '').trim().toUpperCase();
-      if (rBk !== cleanBk) return false;
-      const isDem = (r.type || '').toLowerCase().includes('demur');
-      if (!isDem) return false;
-      return true;
-    });
-
-    const usedIndices = new Set<number>();
-    matched.forEach(r => {
-      const rDate = (r.createdAt || '').split('T')[0] || (r.completedAt || '').split('T')[0];
-      const isSameDay = rDate === targetDateStr;
-
-      if (typeof r.orderIndex === 'number' && r.orderIndex > 0) {
-        if (isSameDay) usedIndices.add(r.orderIndex);
-      }
-      // Also check invoiceFileName suffix e.g. -1.pdf, -2.pdf
-      const matchInv = (r.invoiceFileName || '').match(/-(\d+)\.[^.]+$/);
-      if (matchInv) {
-        if (isSameDay) {
-          usedIndices.add(parseInt(matchInv[1], 10));
-        }
-      }
-      // Also check uncFileName suffix e.g. -1.pdf, -2.pdf
-      const matchUnc = (r.uncFileName || '').match(/-(\d+)\.[^.]+$/);
-      if (matchUnc) {
-        if (isSameDay) {
-          usedIndices.add(parseInt(matchUnc[1], 10));
-        }
-      }
-    });
+    const usedIndices = getUsedDemurrageIndices(cleanBk, targetDateStr, currentRequests, excludeRequestId);
 
     let idx = 1;
     while (usedIndices.has(idx)) {
@@ -483,11 +525,15 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
 
     const cleanBooking = editBooking.trim().toUpperCase();
     const isDemurrage = (editType || "").toLowerCase().includes("demur");
-    const reqDate = (editingRequest.createdAt || "").split("T")[0] || getTodayDateStr();
+    const reqDate = getRequestEffectiveDate(editingRequest) || getTodayDateStr();
 
     let editOrderIndex = editingRequest.orderIndex;
-    if (isDemurrage && (!editOrderIndex || editingRequest.booking !== cleanBooking)) {
-      editOrderIndex = getDemurrageOrderIndex(cleanBooking, reqDate, requests, editingRequest.id);
+    if (isDemurrage) {
+      const usedIndices = getUsedDemurrageIndices(cleanBooking, reqDate, requests, editingRequest.id);
+      const bookingChanged = (editingRequest.booking || '').trim().toUpperCase() !== cleanBooking;
+      if (!editOrderIndex || bookingChanged || usedIndices.has(editOrderIndex)) {
+        editOrderIndex = getDemurrageOrderIndex(cleanBooking, reqDate, requests, editingRequest.id);
+      }
     }
 
     let uploaded = null;
@@ -576,14 +622,28 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
     }
 
     const isDemurrage = (req.type || "").toLowerCase().includes("demur");
+    const completionTimestamp = req.completedAt || new Date().toISOString();
+    const completionDateStr = getPaymentDateStr(completionTimestamp) || getTodayDateStr();
+
     let reqOrderIndex = req.orderIndex;
-    if (!reqOrderIndex && isDemurrage) {
-      const matchInv = (req.invoiceFileName || "").match(/-(\d+)\.[^.]+$/);
-      if (matchInv) {
-        reqOrderIndex = parseInt(matchInv[1], 10);
-      } else {
-        const reqDate = (req.createdAt || "").split("T")[0] || getTodayDateStr();
-        reqOrderIndex = getDemurrageOrderIndex(req.booking, reqDate, requests, req.id);
+    if (isDemurrage) {
+      const usedOnCompletionDay = getUsedDemurrageIndices(
+        req.booking || "",
+        completionDateStr,
+        requests,
+        req.id
+      );
+
+      if (!reqOrderIndex) {
+        const matchInv = (req.invoiceFileName || "").match(/-(\d+)\.[^.]+$/);
+        if (matchInv) {
+          reqOrderIndex = parseInt(matchInv[1], 10);
+        }
+      }
+
+      // If no index yet OR index already taken by an earlier Demurrage for the same booking on the same day -> assign next (#2, #3...)
+      if (!reqOrderIndex || usedOnCompletionDay.has(reqOrderIndex)) {
+        reqOrderIndex = getDemurrageOrderIndex(req.booking || "", completionDateStr, requests, req.id);
       }
     }
 
@@ -605,12 +665,12 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
         ? ({
             ...r,
             status: "completed",
-            orderIndex: reqOrderIndex || r.orderIndex,
+            orderIndex: isDemurrage ? (reqOrderIndex || 1) : r.orderIndex,
             uncFileName: uploaded.fileName,
             uncPath: uploaded.serverPath,
             uncUrl: `${BACKEND_URL}${uploaded.url}`,
             uncBlobUrl: URL.createObjectURL(uncFile),
-            completedAt: r.completedAt || new Date().toISOString()
+            completedAt: completionTimestamp
           } as PaymentRequest)
         : r
     );
@@ -983,7 +1043,8 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
       const link = document.createElement("a");
       link.href = finalBlobUrl;
       const isDemurrage = (req.type || "").toLowerCase().includes("demur");
-      const defaultName = isDemurrage && req.orderIndex ? `UNC BL ${req.booking}-${req.orderIndex}.pdf` : `UNC BL ${req.booking}.pdf`;
+      const effIdx = effectiveDemurrageIndexMap.get(req.id) || req.orderIndex;
+      const defaultName = isDemurrage && effIdx ? `UNC BL ${req.booking}-${effIdx}.pdf` : `UNC BL ${req.booking}.pdf`;
       link.download = req.uncFileName || defaultName;
 
       document.body.appendChild(link);
@@ -1006,22 +1067,52 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
   // UI HELPERS
   // ============================================================
 
-  const getPaymentDateStr = (dateStr?: string) => {
-    if (!dateStr) return '';
-    try {
-      const d = new Date(dateStr);
-      if (!isNaN(d.getTime())) {
-        const year = d.getFullYear();
-        const month = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        return `${year}-${month}-${day}`;
-      }
-    } catch (e) {}
-    return dateStr.slice(0, 10);
-  };
+  // Compute sequential Demurrage #1, #2, #3... per (booking, local date) across both completed & pending items
+  const effectiveDemurrageIndexMap = useMemo(() => {
+    const indexMap = new Map<string, number>();
+    const groups = new Map<string, PaymentRequest[]>();
+
+    requests.forEach(r => {
+      if (!(r.type || '').toLowerCase().includes('demur')) return;
+      const bk = (r.booking || '').trim().toUpperCase();
+      const day = getRequestEffectiveDate(r);
+      if (!bk || !day) return;
+      const key = `${bk}__${day}`;
+      const list = groups.get(key) || [];
+      list.push(r);
+      groups.set(key, list);
+    });
+
+    groups.forEach(list => {
+      list.sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'completed' ? -1 : 1;
+        const tA = new Date(a.completedAt || a.createdAt || 0).getTime();
+        const tB = new Date(b.completedAt || b.createdAt || 0).getTime();
+        if (tA !== tB) return tA - tB;
+        return String(a.id).localeCompare(String(b.id));
+      });
+
+      const used = new Set<number>();
+      list.forEach(r => {
+        const preferred = extractPreferredDemurrageIndex(r);
+        let assigned: number;
+        if (preferred && !used.has(preferred)) {
+          assigned = preferred;
+        } else {
+          let slot = 1;
+          while (used.has(slot)) slot++;
+          assigned = slot;
+        }
+        used.add(assigned);
+        indexMap.set(r.id, assigned);
+      });
+    });
+
+    return indexMap;
+  }, [requests]);
 
   const changeCompletedFilterDay = (delta: number) => {
-    const base = completedFilterDate ? new Date(completedFilterDate) : new Date();
+    const base = completedFilterDate ? new Date(`${completedFilterDate}T00:00:00`) : new Date();
     base.setDate(base.getDate() + delta);
     const year = base.getFullYear();
     const month = String(base.getMonth() + 1).padStart(2, '0');
@@ -1362,7 +1453,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                   </td>
                   
                   <td className="px-6 py-4 text-center">
-                      {getTypeBadge(req.type, req.orderIndex)}
+                      {getTypeBadge(req.type, effectiveDemurrageIndexMap.get(req.id) ?? req.orderIndex)}
                   </td>
 
                   <td className="px-6 py-4 text-center">
@@ -1547,12 +1638,12 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                     <td className="px-6 py-4">{getLineDisplay(req)}</td>
                     <td className="px-6 py-4">{req.booking}</td>
                     <td className="px-6 py-4 text-slate-600 font-medium">
-                        {req.completedAt ? formatDateVN(req.completedAt.split('T')[0]) : '-'}
+                        {req.completedAt ? formatDateVN(getPaymentDateStr(req.completedAt)) : '-'}
                     </td>
                     <td className="px-6 py-4 text-right">{formatCurrency(req.amount)}</td>
                     
                     <td className="px-6 py-4 text-center">
-                        {getTypeBadge(req.type, req.orderIndex)}
+                        {getTypeBadge(req.type, effectiveDemurrageIndexMap.get(req.id) ?? req.orderIndex)}
                     </td>
 
                     <td className="px-6 py-4 text-center">
