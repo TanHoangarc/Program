@@ -158,7 +158,7 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
       const invoices: string[] = [];
       
       // 1. Add Main Invoice if present or Placeholder
-      let mainInv = mainInvoiceVal ? mainInvoiceVal.trim() : '';
+      let mainInv = mainInvoiceVal !== undefined && mainInvoiceVal !== null ? String(mainInvoiceVal).trim() : '';
       if (!mainInv) {
           mainInv = `XXX BL ${mainJobCode}`;
       }
@@ -331,7 +331,7 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
           const custId = targetExt ? (targetExt.customerId || deepCopyJob.customerId) : deepCopyJob.customerId;
           
           // INITIALIZE MAIN EXTENSION INVOICE STATE
-          let initialExtInv = targetExt?.invoice || '';
+          let initialExtInv = String(targetExt?.invoice ?? '');
           
           // Attempt to extract if currently merged
           if (mergedJobs.length > 0 && initialExtInv.includes('+')) {
@@ -404,7 +404,7 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
 
           if (mode === 'local' || mode === 'other') {
               // INITIALIZE MAIN JOB INVOICE STATE
-              let initialMainInv = deepCopyJob.localChargeInvoice || '';
+              let initialMainInv = String(deepCopyJob.localChargeInvoice ?? '');
               
               // CLEAN UP DIRTY DATA
               if (initialMainInv.includes('+') && initialMainInv.includes('XXX')) {
@@ -415,7 +415,7 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
               }
               else if (mergedJobs.length > 0 && initialMainInv.includes('+')) {
                    const parts = initialMainInv.split('+').map((s: string) => s.trim());
-                   const addedInvs = new Set(mergedJobs.map(j => (j.localChargeInvoice || '').trim()));
+                   const addedInvs = new Set(mergedJobs.map(j => String(j.localChargeInvoice ?? '').trim()));
                    const remaining = parts.filter((p: string) => !addedInvs.has(p) && !p.includes('XXX BL'));
                    if (remaining.length > 0) initialMainInv = remaining.join('+');
                    else if (parts.length > 0) initialMainInv = parts[0];
@@ -601,8 +601,8 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
           setFormData(prev => ({ ...prev, localChargeInvoice: val }));
           
           // Reverse extract main invoice part for table consistency
-          const parts = val.split('+').map(s => s.trim());
-          const extraInvoices = addedJobs.map(j => (j.localChargeInvoice || '').trim()).filter(Boolean);
+          const parts = String(val ?? '').split('+').map(s => s.trim());
+          const extraInvoices = addedJobs.map(j => String(j.localChargeInvoice ?? '').trim()).filter(Boolean);
           const mainParts = parts.filter(p => !extraInvoices.includes(p));
           setMainJobInvoice(mainParts.join('+'));
       }
@@ -716,7 +716,7 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
 
     if (mode === 'extension') {
         const currentDocNo = newExtension.amisDocNo;
-        const inputInv = newExtension.invoice || '';
+        const inputInv = String(newExtension.invoice ?? '');
         // If input is a specific invoice (not a merged string/placeholder), apply it to the extensions
         const shouldUpdateInvoice = !inputInv.includes('+') && !inputInv.includes('XXX BL');
 
@@ -773,7 +773,7 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
                 updates.localChargeDate = amisDate;
                 
                 if (isMainJob) {
-                    const inputInv = formData.localChargeInvoice || '';
+                    const inputInv = String(formData.localChargeInvoice ?? '');
                     const calculatedMerge = generateMergedInvoiceString(mainJobInvoice, job.jobCode, addedJobs, false, new Set());
                     
                     if (inputInv === calculatedMerge) {
