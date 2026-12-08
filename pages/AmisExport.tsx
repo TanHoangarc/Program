@@ -5,7 +5,7 @@ import { FileUp, FileSpreadsheet, Filter, X, Settings, Upload, CheckCircle, Save
 import { MONTHS, YEARS } from '../constants';
 import * as XLSX from 'xlsx'; 
 import ExcelJS from 'exceljs'; 
-import { formatDateVN, calculateBookingSummary, parseDateVN, generateNextDocNo, getPaginationRange } from '../utils';
+import { formatDateVN, calculateBookingSummary, parseDateVN, generateNextDocNo, getPaginationRange, normalizeDateYMD, isSameReceiptDate, isReceiptDateCompatibleWithJob } from '../utils';
 import { PaymentVoucherModal } from '../components/PaymentVoucherModal';
 import { SalesInvoiceModal } from '../components/SalesInvoiceModal';
 import { PurchaseInvoiceModal } from '../components/PurchaseInvoiceModal'; 
@@ -276,9 +276,9 @@ export const AmisExport: React.FC<AmisExportProps> = ({
       const depAdditionalRows: any[] = [];
       jobs.forEach(j => {
          if (j.thuCuoc > 0 && j.amisDepositDocNo && checkDateFilter(j.ngayThuCuoc)) {
-             const docNo = j.amisDepositDocNo;
-             if (!depGroupMap.has(docNo)) depGroupMap.set(docNo, []);
-             depGroupMap.get(docNo)?.push(j);
+             const groupKey = `${j.amisDepositDocNo}__${normalizeDateYMD(j.ngayThuCuoc)}`;
+             if (!depGroupMap.has(groupKey)) depGroupMap.set(groupKey, []);
+             depGroupMap.get(groupKey)?.push(j);
          }
          (j.additionalReceipts || []).forEach(r => {
              if (r.type === 'deposit' && checkDateFilter(r.date)) {
@@ -321,9 +321,9 @@ export const AmisExport: React.FC<AmisExportProps> = ({
       const lcAdditionalRows: any[] = [];
       jobs.forEach(j => {
           if (j.localChargeTotal > 0 && j.amisLcDocNo && checkDateFilter(j.localChargeDate)) {
-               const docNo = j.amisLcDocNo;
-               if (!lcGroupMap.has(docNo)) lcGroupMap.set(docNo, []);
-               lcGroupMap.get(docNo)?.push(j);
+               const groupKey = `${j.amisLcDocNo}__${normalizeDateYMD(j.localChargeDate)}`;
+               if (!lcGroupMap.has(groupKey)) lcGroupMap.set(groupKey, []);
+               lcGroupMap.get(groupKey)?.push(j);
           }
           (j.additionalReceipts || []).forEach(r => {
              if ((r.type === 'local' || r.type === 'other') && checkDateFilter(r.date)) {
@@ -367,9 +367,9 @@ export const AmisExport: React.FC<AmisExportProps> = ({
       jobs.forEach(j => {
           (j.extensions || []).forEach((ext) => {
               if (ext.total > 0 && ext.amisDocNo && checkDateFilter(ext.invoiceDate)) {
-                  const docNo = ext.amisDocNo;
-                  if (!extGroupMap.has(docNo)) extGroupMap.set(docNo, []);
-                  extGroupMap.get(docNo)?.push({ ext, job: j });
+                  const groupKey = `${ext.amisDocNo}__${normalizeDateYMD(ext.invoiceDate)}`;
+                  if (!extGroupMap.has(groupKey)) extGroupMap.set(groupKey, []);
+                  extGroupMap.get(groupKey)?.push({ ext, job: j });
               }
           });
           (j.additionalReceipts || []).forEach(r => {
@@ -440,12 +440,14 @@ export const AmisExport: React.FC<AmisExportProps> = ({
           const docNo = j.amisBookingDepositRefundDocNo || (j.amisDepositRefundDocNo && j.amisDepositRefundDocNo.startsWith('NTTK') ? j.amisDepositRefundDocNo : undefined);
           const date = j.amisBookingDepositRefundDate || (j.amisDepositRefundDocNo && j.amisDepositRefundDocNo.startsWith('NTTK') ? j.amisDepositRefundDate : undefined);
           if (docNo && checkDateFilter(date)) {
-              if (!refundThuGroupMap.has(docNo)) refundThuGroupMap.set(docNo, []);
-              refundThuGroupMap.get(docNo)?.push(j);
+              const groupKey = `${docNo}__${normalizeDateYMD(date)}`;
+              if (!refundThuGroupMap.has(groupKey)) refundThuGroupMap.set(groupKey, []);
+              refundThuGroupMap.get(groupKey)?.push(j);
           }
       });
-      refundThuGroupMap.forEach((groupJobs, docNo) => {
+      refundThuGroupMap.forEach((groupJobs) => {
           const mainJob = groupJobs[0];
+          const docNo = mainJob.amisBookingDepositRefundDocNo || (mainJob.amisDepositRefundDocNo && mainJob.amisDepositRefundDocNo.startsWith('NTTK') ? mainJob.amisDepositRefundDocNo : '');
           const savedAmount = groupJobs.find(j => j.amisBookingDepositRefundAmount !== undefined)?.amisBookingDepositRefundAmount ?? groupJobs.find(j => j.amisDepositRefundAmount !== undefined && j.amisDepositRefundDocNo === docNo)?.amisDepositRefundAmount;
           const totalRefund = savedAmount !== undefined ? savedAmount : groupJobs.reduce((sum, item) => {
               const bDep = (item.bookingCostDetails?.deposits || []).reduce((s, d) => s + (d.amount || 0), 0);
@@ -848,7 +850,12 @@ export const AmisExport: React.FC<AmisExportProps> = ({
           if (row.type === 'refund_thu') {
               setQuickReceiveJob(job!);
               setQuickReceiveMode('deposit_refund_thu');
-              const matchingJobs = jobs.filter(j => j.id !== job?.id && (j.amisBookingDepositRefundDocNo === row.docNo || j.amisDepositRefundDocNo === row.docNo));
+              const matchingJobs = jobs.filter(j => {
+                  if (j.id === job?.id) return false;
+                  const jDoc = j.amisBookingDepositRefundDocNo || j.amisDepositRefundDocNo;
+                  const jDate = j.amisBookingDepositRefundDate || j.amisDepositRefundDate;
+                  return jDoc === row.docNo && isSameReceiptDate(jDate, row.date);
+              });
               setQuickReceiveMergedJobs(matchingJobs);
               setIsQuickReceiveOpen(true);
           } else if (row.type === 'external') {
@@ -858,8 +865,14 @@ export const AmisExport: React.FC<AmisExportProps> = ({
                let mainJobToUse: JobData;
                let mergedJobsToUse: JobData[] = [];
 
-               if (fullReceipt?.jobCodes && Array.isArray(fullReceipt.jobCodes) && fullReceipt.jobCodes.length > 0) {
-                    const matchedJobs = jobs.filter(j => fullReceipt.jobCodes.some((code: string) => String(code).trim().toLowerCase() === String(j.jobCode).trim().toLowerCase()));
+               const hasExplicitIds = Array.isArray(fullReceipt?.jobIds) && fullReceipt.jobIds.length > 0;
+               if (hasExplicitIds || (fullReceipt?.jobCodes && Array.isArray(fullReceipt.jobCodes) && fullReceipt.jobCodes.length > 0)) {
+                    const matchedJobs = hasExplicitIds
+                        ? jobs.filter(j => fullReceipt.jobIds.some((id: any) => String(id).trim() === String(j.id).trim()))
+                        : jobs.filter(j =>
+                            fullReceipt.jobCodes.some((code: string) => String(code).trim().toLowerCase() === String(j.jobCode).trim().toLowerCase()) &&
+                            isReceiptDateCompatibleWithJob(fullReceipt.date, j, j.localChargeDate)
+                          );
                     
                     if (matchedJobs.length > 0) {
                         const templateJob = matchedJobs[0];
@@ -901,7 +914,7 @@ export const AmisExport: React.FC<AmisExportProps> = ({
               setQuickReceiveJob(job);
               if (row.type === 'deposit_thu') {
                   setQuickReceiveMode('deposit');
-                  const matchingJobs = jobs.filter(j => j.id !== job.id && j.amisDepositDocNo === row.docNo);
+                  const matchingJobs = jobs.filter(j => j.id !== job.id && j.amisDepositDocNo === row.docNo && isSameReceiptDate(j.ngayThuCuoc, row.date));
                   setQuickReceiveMergedJobs(matchingJobs);
               }
               else if (row.type === 'ext_thu') {
@@ -909,13 +922,13 @@ export const AmisExport: React.FC<AmisExportProps> = ({
                   setTargetExtensionId(row.extensionId);
                   const matchingJobs = jobs.filter(j => 
                       j.id !== job.id && 
-                      (j.extensions || []).some(e => e.amisDocNo === row.docNo)
+                      (j.extensions || []).some(e => e.amisDocNo === row.docNo && isSameReceiptDate(e.invoiceDate, row.date))
                   );
                   setQuickReceiveMergedJobs(matchingJobs);
               }
               else {
                   setQuickReceiveMode('local');
-                  const matchingJobs = jobs.filter(j => j.id !== job.id && j.amisLcDocNo === row.docNo);
+                  const matchingJobs = jobs.filter(j => j.id !== job.id && j.amisLcDocNo === row.docNo && isSameReceiptDate(j.localChargeDate, row.date));
                   setQuickReceiveMergedJobs(matchingJobs);
               }
               setIsQuickReceiveOpen(true);
@@ -925,7 +938,7 @@ export const AmisExport: React.FC<AmisExportProps> = ({
           if (row.type === 'payment_refund') {
               setQuickReceiveJob(job);
               setQuickReceiveMode('deposit_refund');
-              const matchingJobs = jobs.filter(j => j.id !== job.id && j.amisDepositRefundDocNo === row.docNo);
+              const matchingJobs = jobs.filter(j => j.id !== job.id && j.amisDepositRefundDocNo === row.docNo && isSameReceiptDate(j.amisDepositRefundDate || j.ngayChiHoan, row.date));
               setQuickReceiveMergedJobs(matchingJobs);
               setIsQuickReceiveOpen(true);
           } else if (row.type === 'refund_overpayment') {
@@ -934,7 +947,7 @@ export const AmisExport: React.FC<AmisExportProps> = ({
               setTargetRefundId(row.refundId); // Pass Refund ID
               const matchingJobs = jobs.filter(j => 
                   j.id !== job.id && 
-                  (j.refunds || []).some(r => r.docNo === row.docNo)
+                  (j.refunds || []).some(r => r.docNo === row.docNo && isSameReceiptDate(r.date, row.date))
               );
               setQuickReceiveMergedJobs(matchingJobs);
               setIsQuickReceiveOpen(true);
@@ -1039,23 +1052,23 @@ export const AmisExport: React.FC<AmisExportProps> = ({
 
       if (!onUpdateJob) return;
 
-      // Handle grouped vouchers (clearing for all jobs sharing the same DocNo)
+      // Handle grouped vouchers (clearing only jobs sharing the same DocNo AND same date)
       if (row.type === 'deposit_thu' && !row.rowId?.includes('add')) {
-          const matchingJobs = jobs.filter(j => j.amisDepositDocNo === row.docNo || (row.jobId && j.id === row.jobId));
+          const matchingJobs = jobs.filter(j => (j.amisDepositDocNo === row.docNo && isSameReceiptDate(j.ngayThuCuoc, row.date)) || (row.jobId && j.id === row.jobId));
           const updatedJobs = matchingJobs.map(j => ({ ...j, amisDepositDocNo: '', amisDepositDesc: '', amisDepositAmount: 0, amisDepositAccount: '' }));
           if (updatedJobs.length > 0) onUpdateJob(updatedJobs);
           return;
       }
       if (row.type === 'lc_thu' && !row.rowId?.includes('add')) {
-          const matchingJobs = jobs.filter(j => j.amisLcDocNo === row.docNo || (row.jobId && j.id === row.jobId));
+          const matchingJobs = jobs.filter(j => (j.amisLcDocNo === row.docNo && isSameReceiptDate(j.localChargeDate, row.date)) || (row.jobId && j.id === row.jobId));
           const updatedJobs = matchingJobs.map(j => ({ ...j, amisLcDocNo: '', amisLcDesc: '', amisLcAmount: 0, amisLcAccount: '' }));
           if (updatedJobs.length > 0) onUpdateJob(updatedJobs);
           return;
       }
       if (row.type === 'ext_thu' && !row.rowId?.includes('add')) {
-          const matchingJobs = jobs.filter(j => (j.extensions || []).some(e => e.amisDocNo === row.docNo) || (row.jobId && j.id === row.jobId));
+          const matchingJobs = jobs.filter(j => (j.extensions || []).some(e => e.amisDocNo === row.docNo && isSameReceiptDate(e.invoiceDate, row.date)) || (row.jobId && j.id === row.jobId));
           const updatedJobs = matchingJobs.map(j => {
-              const updatedExtensions = (j.extensions || []).map(e => (e.amisDocNo === row.docNo || (row.extId && e.id === row.extId)) ? { ...e, amisDocNo: '', amisDesc: '', amisAmount: 0, amisAccount: '' } : e);
+              const updatedExtensions = (j.extensions || []).map(e => ((e.amisDocNo === row.docNo && isSameReceiptDate(e.invoiceDate, row.date)) || (row.extId && e.id === row.extId)) ? { ...e, amisDocNo: '', amisDesc: '', amisAmount: 0, amisAccount: '' } : e);
               return { ...j, extensions: updatedExtensions };
           });
           if (updatedJobs.length > 0) onUpdateJob(updatedJobs);

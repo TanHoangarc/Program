@@ -34,6 +34,7 @@ import {
   QuickReceiveModal,
   ReceiveMode,
 } from "../components/QuickReceiveModal";
+import { PaymentMismatchModal } from "../components/PaymentMismatchModal";
 import { useNotification } from "../contexts/NotificationContext";
 import {
   calculateBookingSummary,
@@ -67,6 +68,8 @@ interface JobEntryProps {
   initialJobId?: string | null;
   onClearTargetJob?: () => void;
   customReceipts?: any[];
+  onUnlinkCustomReceipt?: (receiptId: string, jobId: string, jobCode: string) => void;
+  onDeleteCustomReceipt?: (receiptId: string) => void;
 }
 
 export const JobEntry: React.FC<JobEntryProps> = ({
@@ -81,6 +84,8 @@ export const JobEntry: React.FC<JobEntryProps> = ({
   initialJobId,
   onClearTargetJob,
   customReceipts = [],
+  onUnlinkCustomReceipt,
+  onDeleteCustomReceipt,
 }) => {
   const { alert, confirm } = useNotification();
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -92,6 +97,9 @@ export const JobEntry: React.FC<JobEntryProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null); // State for highlighting row
+  const [mismatchModalJobId, setMismatchModalJobId] = useState<string | null>(
+    null,
+  );
 
   const [quickReceiveJob, setQuickReceiveJob] = useState<JobData | null>(null);
   const [quickReceiveMode, setQuickReceiveMode] =
@@ -100,6 +108,11 @@ export const JobEntry: React.FC<JobEntryProps> = ({
     null,
   ); // Added State
   const [isQuickReceiveOpen, setIsQuickReceiveOpen] = useState(false);
+
+  const mismatchModalJob = useMemo(
+    () => (mismatchModalJobId ? jobs.find((j) => j.id === mismatchModalJobId) || null : null),
+    [mismatchModalJobId, jobs],
+  );
 
   const [isSyncing, setIsSyncing] = useState(false);
 
@@ -1052,12 +1065,17 @@ export const JobEntry: React.FC<JobEntryProps> = ({
                       <div className="flex items-center gap-2">
                         {job.jobCode}
                         {paymentStatus.hasMismatch && (
-                          <div
-                            title="Cảnh báo thanh toán (Lệch tiền)"
-                            className="text-orange-500"
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMismatchModalJobId(job.id);
+                            }}
+                            title="Cảnh báo thanh toán (Lệch tiền) - Nhấn để xem nguyên nhân"
+                            className="text-orange-500 hover:text-orange-600 transition-colors cursor-pointer"
                           >
                             <AlertCircle className="w-4 h-4" />
-                          </div>
+                          </button>
                         )}
                         {hasMissingInvoice && (
                           <div
@@ -1219,6 +1237,18 @@ export const JobEntry: React.FC<JobEntryProps> = ({
                             Thừa
                           </button>
                           <div className="border-t my-1"></div>
+                          {paymentStatus.hasMismatch && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMismatchModalJobId(job.id);
+                                setActiveMenuId(null);
+                              }}
+                              className="w-full text-left px-4 py-2 text-xs text-amber-700 hover:bg-amber-50 font-semibold flex items-center"
+                            >
+                              <AlertCircle className="w-3 h-3 mr-2 text-amber-600" /> Nguyên nhân
+                            </button>
+                          )}
                           <button
                             onClick={() => handleDelete(job.id)}
                             className="w-full text-left px-4 py-2 text-xs text-red-600 hover:bg-red-50 flex items-center"
@@ -1366,6 +1396,20 @@ export const JobEntry: React.FC<JobEntryProps> = ({
           allJobs={jobs}
           usedDocNos={usedDocNos}
           onAddCustomer={onAddCustomer}
+        />
+      )}
+      {mismatchModalJob && (
+        <PaymentMismatchModal
+          isOpen={!!mismatchModalJob}
+          onClose={() => setMismatchModalJobId(null)}
+          job={mismatchModalJob}
+          allJobs={jobs}
+          customReceipts={customReceipts}
+          onEditJob={onEditJob}
+          onOpenJobEditModal={(j) => handleEdit(j)}
+          onOpenQuickReceive={(j, mode) => handleQuickReceive(j, mode)}
+          onUnlinkCustomReceipt={onUnlinkCustomReceipt}
+          onDeleteCustomReceipt={onDeleteCustomReceipt}
         />
       )}
     </div>

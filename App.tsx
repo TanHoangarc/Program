@@ -900,6 +900,29 @@ const App: React.FC = () => {
       });
   };
 
+  const handleUnlinkCustomReceiptFromJob = (receiptId: string, jobId: string, jobCode: string) => {
+      const targetReceiptId = String(receiptId).trim();
+      const targetJobId = String(jobId).trim();
+      const normJobCode = String(jobCode || '').trim().toLowerCase();
+      setCustomReceipts(prev => prev.map(r => {
+          if (String(r.id).trim() !== targetReceiptId) return r;
+          const existingExcluded: string[] = Array.isArray(r.excludedJobIds) ? r.excludedJobIds : [];
+          const nextExcluded = existingExcluded.includes(targetJobId) ? existingExcluded : [...existingExcluded, targetJobId];
+          const nextJobCodes = Array.isArray(r.jobCodes)
+              ? r.jobCodes.filter((c: any) => String(c).trim().toLowerCase() !== normJobCode)
+              : r.jobCodes;
+          const nextJobIds = Array.isArray(r.jobIds)
+              ? r.jobIds.filter((id: any) => String(id).trim() !== targetJobId)
+              : r.jobIds;
+          return {
+              ...r,
+              excludedJobIds: nextExcluded,
+              ...(Array.isArray(r.jobCodes) ? { jobCodes: nextJobCodes } : {}),
+              ...(Array.isArray(r.jobIds) ? { jobIds: nextJobIds } : {})
+          };
+      }));
+  };
+
   // --- PAYMENT HANDLERS WITH TRACKING ---
   const handleUpdatePaymentRequests = (newRequests: PaymentRequest[]) => {
       // Detect deletions for Admin
@@ -2033,6 +2056,8 @@ const App: React.FC = () => {
                 initialJobId={targetJobId}
                 onClearTargetJob={() => setTargetJobId(null)}
                 customReceipts={customReceipts}
+                onUnlinkCustomReceipt={handleUnlinkCustomReceiptFromJob}
+                onDeleteCustomReceipt={handleDeleteCustomReceipt}
               />
             )}
 

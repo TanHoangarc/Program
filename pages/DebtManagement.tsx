@@ -24,6 +24,7 @@ import {
   Info
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { isSameReceiptDate } from '../utils';
 
 interface DebtManagementProps {
   jobs: JobData[];
@@ -219,6 +220,7 @@ export const DebtManagement: React.FC<DebtManagementProps> = ({
       if (allJobsList && job.amisLcDocNo && rawAmis > invoiceAmt) {
         const groupTotal = allJobsList.reduce((sum, j) => {
           if (j.amisLcDocNo !== job.amisLcDocNo) return sum;
+          if (!isSameReceiptDate(j.localChargeDate, job.localChargeDate)) return sum;
           return sum + (Number(j.localChargeTotal) || 0);
         }, 0);
         if (Math.abs(rawAmis - groupTotal) < 5000) {

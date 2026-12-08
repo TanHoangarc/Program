@@ -3,7 +3,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Sparkles, Zap, FileInput, Send, CheckCircle, AlertTriangle, Loader2, RefreshCw, Trash2, Save, FileText, Search, CreditCard, Anchor, Repeat, Wallet, Layers, RotateCcw, Plus } from 'lucide-react';
 import { callGeminiDirect, getGeminiApiKey } from '../utils/geminiDirectApi';
 import { JobData, Customer } from '../types';
-import { generateNextDocNo, formatDateVN, parseDateVN } from '../utils';
+import { generateNextDocNo, formatDateVN, parseDateVN, isReceiptDateCompatibleWithJob } from '../utils';
 import { CustomerModal } from '../components/CustomerModal';
 
 interface AutoToolProps {
@@ -210,7 +210,9 @@ export const AutoTool: React.FC<AutoToolProps> = ({ mode, jobs, customers, onUpd
         const numericAmount = parseFloat(parsedData.amount.replace(/,/g, '')) || 0;
 
         parsedData.jobCodes.forEach(code => {
-            const targetJob = jobs.find(j => j.jobCode.toLowerCase().trim() === code.toLowerCase().trim());
+            const normCode = code.toLowerCase().trim();
+            const candidates = jobs.filter(j => j.jobCode.toLowerCase().trim() === normCode);
+            const targetJob = candidates.find(j => isReceiptDateCompatibleWithJob(parsedData.date, j, j.localChargeDate)) || candidates[0];
             if (targetJob) {
                 let updatedJob = { ...targetJob };
                 
@@ -334,6 +336,15 @@ export const AutoTool: React.FC<AutoToolProps> = ({ mode, jobs, customers, onUpd
                 break;
         }
 
+        const matchedJobIds = parsedData.jobCodes
+            .map(code => {
+                const normCode = code.toLowerCase().trim();
+                const candidates = jobs.filter(j => j.jobCode.toLowerCase().trim() === normCode);
+                const found = candidates.find(j => isReceiptDateCompatibleWithJob(parsedData.date, j, j.localChargeDate)) || candidates[0];
+                return found?.id;
+            })
+            .filter((id): id is string => Boolean(id));
+
         const newReceipt = {
             id: `auto-rcpt-${Date.now()}`,
             category: 'external', // Đánh dấu là phiếu từ Auto Tool/Thu ngoài
@@ -346,6 +357,7 @@ export const AutoTool: React.FC<AutoToolProps> = ({ mode, jobs, customers, onUpd
             amount: amt,
             invoice: parsedData.invoice,
             jobCodes: parsedData.jobCodes, // Lưu danh sách mã Job để khi sửa có thể hiện list gộp
+            jobIds: matchedJobIds, // Gắn cứng ID từng Job để tránh trùng lặp khác ngày/năm/job
             additionalReceipts: []
         };
 

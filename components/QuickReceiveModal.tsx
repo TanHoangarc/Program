@@ -3,7 +3,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Save, DollarSign, Calendar, CreditCard, FileText, User, CheckCircle, Wallet, RotateCcw, Plus, Search, Trash2, ChevronDown, Anchor, History, Receipt, ToggleLeft, ToggleRight, Layers, HandCoins, Lock } from 'lucide-react';
 import { JobData, Customer, AdditionalReceipt } from '../types';
-import { formatDateVN, parseDateVN, generateNextDocNo, calculatePaymentStatus } from '../utils';
+import { formatDateVN, parseDateVN, generateNextDocNo, calculatePaymentStatus, isSameReceiptDate } from '../utils';
 import { CustomerModal } from './CustomerModal';
 
 export type ReceiveMode = 'local' | 'deposit' | 'deposit_refund' | 'deposit_refund_thu' | 'extension' | 'other' | 'refund_overpayment';
@@ -378,16 +378,22 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
           
           setOriginalGroupDocNo(orgDoc);
 
-          // AUTO-FIND MERGED JOBS IF NONE PROVIDED
+          // AUTO-FIND MERGED JOBS IF NONE PROVIDED (must share BOTH DocNo AND exact receipt date)
           if (mergedJobs.length === 0 && allJobs && orgDoc) {
               if (mode === 'local' || mode === 'other') {
-                  mergedJobs = allJobs.filter(j => j.id !== deepCopyJob.id && j.amisLcDocNo === orgDoc);
+                  mergedJobs = allJobs.filter(j => j.id !== deepCopyJob.id && j.amisLcDocNo === orgDoc && isSameReceiptDate(j.localChargeDate, deepCopyJob.localChargeDate));
               } else if (mode === 'deposit') {
-                  mergedJobs = allJobs.filter(j => j.id !== deepCopyJob.id && j.amisDepositDocNo === orgDoc);
+                  mergedJobs = allJobs.filter(j => j.id !== deepCopyJob.id && j.amisDepositDocNo === orgDoc && isSameReceiptDate(j.ngayThuCuoc, deepCopyJob.ngayThuCuoc));
               } else if (mode === 'deposit_refund') {
-                  mergedJobs = allJobs.filter(j => j.id !== deepCopyJob.id && j.amisDepositRefundDocNo === orgDoc);
+                  mergedJobs = allJobs.filter(j => j.id !== deepCopyJob.id && j.amisDepositRefundDocNo === orgDoc && isSameReceiptDate(j.amisDepositRefundDate || j.ngayChiHoan, deepCopyJob.amisDepositRefundDate || deepCopyJob.ngayChiHoan));
               } else if (mode === 'deposit_refund_thu') {
-                  mergedJobs = allJobs.filter(j => j.id !== deepCopyJob.id && (j.amisBookingDepositRefundDocNo === orgDoc || (j.amisDepositRefundDocNo === orgDoc && orgDoc.startsWith('NTTK'))));
+                  const mainRefDate = deepCopyJob.amisBookingDepositRefundDate || deepCopyJob.amisDepositRefundDate;
+                  mergedJobs = allJobs.filter(j => {
+                      if (j.id === deepCopyJob.id) return false;
+                      const matchDoc = j.amisBookingDepositRefundDocNo === orgDoc || (j.amisDepositRefundDocNo === orgDoc && orgDoc.startsWith('NTTK'));
+                      const jRefDate = j.amisBookingDepositRefundDate || j.amisDepositRefundDate;
+                      return matchDoc && isSameReceiptDate(jRefDate, mainRefDate);
+                  });
               }
           }
           setAddedJobs(mergedJobs);

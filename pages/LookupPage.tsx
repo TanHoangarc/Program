@@ -2,7 +2,7 @@
 import React, { useState, useMemo } from 'react';
 import { JobData, Customer } from '../types';
 import { Search, CheckCircle, AlertCircle, Calendar, DollarSign, Wallet, RefreshCw, FileText, AlertTriangle, ListFilter, Building2, Filter, ArrowRight, Layers } from 'lucide-react';
-import { formatDateVN, calculatePaymentStatus } from '../utils';
+import { formatDateVN, calculatePaymentStatus, normalizeDateYMD, isReceiptDateCompatibleWithJob } from '../utils';
 
 interface LookupPageProps {
   jobs: JobData[];
@@ -95,11 +95,18 @@ export const LookupPage: React.FC<LookupPageProps> = ({ jobs, customReceipts = [
                       });
                   }
                   
-                  // Mark these jobs as "covered" so we don't list them individually
-                  r.jobCodes.forEach((code: string) => {
-                      const matchingJobs = jobs.filter(j => String(j.jobCode).trim().toLowerCase() === String(code).trim().toLowerCase());
-                      matchingJobs.forEach(j => coveredJobIds.add(j.id));
-                  });
+                  // Mark these jobs as "covered" so we don't list them individually (match exact jobIds or date-compatible jobCodes)
+                  if (Array.isArray(r.jobIds) && r.jobIds.length > 0) {
+                      r.jobIds.forEach((id: any) => coveredJobIds.add(String(id).trim()));
+                  } else {
+                      r.jobCodes.forEach((code: string) => {
+                          const matchingJobs = jobs.filter(j =>
+                              String(j.jobCode).trim().toLowerCase() === String(code).trim().toLowerCase() &&
+                              isReceiptDateCompatibleWithJob(r.date, j, j.localChargeDate)
+                          );
+                          matchingJobs.forEach(j => coveredJobIds.add(j.id));
+                      });
+                  }
               }
           });
 
@@ -114,8 +121,9 @@ export const LookupPage: React.FC<LookupPageProps> = ({ jobs, customReceipts = [
               if (j.localChargeTotal > 0 && isInRange(j.localChargeDate)) {
                   const docNo = j.amisLcDocNo;
                   if (docNo) {
-                      if (!lcGroups.has(docNo)) {
-                          lcGroups.set(docNo, {
+                      const lcKey = `${docNo}__${normalizeDateYMD(j.localChargeDate)}`;
+                      if (!lcGroups.has(lcKey)) {
+                          lcGroups.set(lcKey, {
                               date: j.localChargeDate,
                               customer: j.customerName,
                               bill: j.localChargeInvoice || `BL ${j.jobCode}`,
@@ -125,7 +133,7 @@ export const LookupPage: React.FC<LookupPageProps> = ({ jobs, customReceipts = [
                               docNo: docNo
                           });
                       }
-                      const group = lcGroups.get(docNo);
+                      const group = lcGroups.get(lcKey);
                       group.amount += j.localChargeTotal;
                       group.jobCodes.push(j.jobCode);
                       if (j.localChargeInvoice && j.localChargeInvoice.includes('+')) group.bill = j.localChargeInvoice;
@@ -145,8 +153,9 @@ export const LookupPage: React.FC<LookupPageProps> = ({ jobs, customReceipts = [
               if (j.thuCuoc > 0 && isInRange(j.ngayThuCuoc)) {
                   const docNo = j.amisDepositDocNo;
                   if (docNo) {
-                      if (!depositGroups.has(docNo)) {
-                          depositGroups.set(docNo, {
+                      const depKey = `${docNo}__${normalizeDateYMD(j.ngayThuCuoc)}`;
+                      if (!depositGroups.has(depKey)) {
+                          depositGroups.set(depKey, {
                               date: j.ngayThuCuoc,
                               customer: j.customerName,
                               bill: `Cược BL ${j.jobCode}`,
@@ -156,7 +165,7 @@ export const LookupPage: React.FC<LookupPageProps> = ({ jobs, customReceipts = [
                               docNo: docNo
                           });
                       }
-                      const group = depositGroups.get(docNo);
+                      const group = depositGroups.get(depKey);
                       group.amount += j.thuCuoc;
                       group.jobCodes.push(j.jobCode);
                   } else {
