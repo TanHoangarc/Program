@@ -1425,7 +1425,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                   <td className="px-6 py-4">
                     <div className="flex items-center space-x-2">
                       <span>{req.booking}</span>
-                      {currentUser?.role === 'Admin' && (
+                      {(currentUser?.role === 'Admin' || (currentUser?.username || '').trim().toLowerCase().startsWith('cushcm')) && (
                         <button 
                           onClick={() => {
                               const typeStr = req.type === 'Deposit' ? 'CUOC' : req.type === 'Demurrage' ? 'GH' : 'PAYMENT';
@@ -1443,7 +1443,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                   <td className="px-6 py-4 text-right font-bold text-red-600">
                     <div className="flex items-center justify-end space-x-2">
                         <span>{formatCurrency(req.amount)}</span>
-                        {currentUser?.role === 'Admin' && (
+                        {(currentUser?.role === 'Admin' || (currentUser?.username || '').trim().toLowerCase().startsWith('cushcm')) && (
                             <button 
                                 onClick={() => copyToClipboard(String(req.amount), `amt-${req.id}`)}
                                 className={`p-1 rounded-full transition-colors ${copiedId === `amt-${req.id}` ? 'text-green-600 bg-green-50' : 'text-slate-400 hover:text-red-500 hover:bg-red-50'}`}
