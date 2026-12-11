@@ -379,8 +379,11 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
   // Helper for immediate server backup & SSE broadcast
   const syncPaymentDataImmediately = async (updatedList: PaymentRequest[], deletedId?: string) => {
     try {
+      const isCusPaymentAllowed = (currentUser?.username || '').trim().toLowerCase() === 'cushcmlh';
+      const syncRole = isCusPaymentAllowed ? 'Docs' : (currentUser?.role || 'Docs');
       const payload: any = {
-        role: currentUser?.role || 'Docs',
+        role: syncRole,
+        username: currentUser?.username,
         paymentRequests: updatedList
       };
       if (deletedId) {
@@ -1208,8 +1211,8 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
             </div>
             <h1 className="text-3xl font-bold text-slate-800">Thanh Toán MBL</h1>
         </div>
-        {/* Only show Manual Sync for NON-Docs AND NON-Admin users. Docs sync automatically. Admin doesn't sync upwards. */}
-        {currentUser?.role !== 'Docs' && currentUser?.role !== 'Admin' && onSendPending && (
+        {/* Only show Manual Sync for NON-Docs, NON-Admin, and NON-CushcmLH users. Docs & CushcmLH sync payment requests automatically. */}
+        {currentUser?.role !== 'Docs' && currentUser?.role !== 'Admin' && (currentUser?.username || '').trim().toLowerCase() !== 'cushcmlh' && onSendPending && (
              <button 
                 onClick={() => onSendPending()} 
                 className="bg-amber-100 text-amber-700 px-4 py-2 rounded-lg font-bold text-sm hover:bg-amber-200 transition-colors flex items-center"

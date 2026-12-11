@@ -1564,15 +1564,20 @@ const App: React.FC = () => {
     setSessionError(forced ? "Tài khoản đã được đăng nhập nơi khác." : "");
   }, [currentUser]);
 
+  const isCusPaymentAccount = (user: UserAccount | null | undefined) =>
+    Boolean(user && user.role === 'Cus' && (user.username || '').trim().toLowerCase() === 'cushcmlh');
+
   // --- GENERAL AUTO BACKUP ---
   const autoBackup = async () => {
-    // UPDATED: Check for Admin or Docs. Role Cus (CSKH) is strictly prohibited from writing or overwriting backup data!
-    if (!currentUser || !["Admin", "Docs"].includes(currentUser.role) || currentUser.role === 'Cus') return;
+    // Allow Admin (full), Docs (paymentRequests only), and CushcmLH (paymentRequests only). Other Cus accounts cannot save.
+    const canSyncPaymentOnly = currentUser?.role === 'Docs' || isCusPaymentAccount(currentUser);
+    if (!currentUser || (currentUser.role !== 'Admin' && !canSyncPaymentOnly)) return;
     if (!isServerAvailable || !isInitialSyncDone) return; 
 
     try {
       const data: any = {
-        role: currentUser.role, // VITAL: Pass Role for Server Filtering
+        role: currentUser.role === 'Admin' ? 'Admin' : 'Docs', // VITAL: Pass 'Docs' for payment-only sync so remote server only merges paymentRequests
+        username: currentUser.username,
         timestamp: new Date().toISOString(),
         version: "2.4",
       };
@@ -1595,8 +1600,8 @@ const App: React.FC = () => {
           syncedYearlyConfigs = upsertSentinelConfig(syncedYearlyConfigs, SETTLEMENTS_CONFIG_YEAR, settlements);
           data.yearlyConfigs = syncedYearlyConfigs;
           data.paymentRequests = paymentRequests;
-      } else if (currentUser.role === 'Docs') {
-          // Docs only updates these
+      } else if (canSyncPaymentOnly) {
+          // Docs & CushcmLH only update paymentRequests
           data.paymentRequests = paymentRequests;
       }
 
@@ -1651,7 +1656,8 @@ const App: React.FC = () => {
   }, [nfcProfiles, isServerAvailable]);
 
   useEffect(() => { 
-    if (!isServerAvailable || !currentUser || !["Admin", "Docs"].includes(currentUser.role) || currentUser.role === 'Cus') return;
+    const canAutoBackup = currentUser && (currentUser.role === 'Admin' || currentUser.role === 'Docs' || isCusPaymentAccount(currentUser));
+    if (!isServerAvailable || !canAutoBackup) return;
     
     const delay = currentUser?.role === 'Admin' ? 0 : 500;
     const timeoutId = setTimeout(() => {
@@ -1661,10 +1667,12 @@ const App: React.FC = () => {
     return () => clearTimeout(timeoutId);
   }, [jobs, paymentRequests, customers, lines, lockedIds, customReceipts, deletedCustomReceiptIds, localDeletedIds, salaries, investments, settlements, yearlyConfigs, systemPopupContent, isServerAvailable, currentUser]);
 
-  // Guard for role Cus (CSKH): strictly confined to Tra cứu, Debit note, Tool AI
+  // Guard for role Cus (CSKH): strictly confined to Tra cứu, Debit note, Tool AI (+ Thanh toán for CushcmLH)
   useEffect(() => {
     if (currentUser?.role === 'Cus') {
-      const allowedPages = ['lookup', 'debit-note', 'tool-ai'];
+      const allowedPages = isCusPaymentAccount(currentUser)
+        ? ['lookup', 'payment', 'debit-note', 'tool-ai']
+        : ['lookup', 'debit-note', 'tool-ai'];
       if (!allowedPages.includes(currentPage)) {
         setCurrentPage('lookup');
       }
@@ -1933,7 +1941,9 @@ const App: React.FC = () => {
 
   const handleNavigatePage = (page: any) => {
     if (currentUser?.role === 'Cus') {
-      const allowedPages = ['lookup', 'debit-note', 'tool-ai'];
+      const allowedPages = isCusPaymentAccount(currentUser)
+        ? ['lookup', 'payment', 'debit-note', 'tool-ai']
+        : ['lookup', 'debit-note', 'tool-ai'];
       if (!allowedPages.includes(page)) {
         setCurrentPage('lookup');
         return;

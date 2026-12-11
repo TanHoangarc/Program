@@ -76,11 +76,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isAdmin = role === 'Admin';
   const isDocs = role === 'Docs';
   const isCus = role === 'Cus';
+  const isCusPaymentAllowed = (currentUser?.username || '').trim().toLowerCase() === 'cushcmlh';
 
   // Permission Logic:
   // Admin: full access
   // Docs: Payment and Lookup
-  // Cus (CSKH): Tra cứu (lookup), Debit note (debit-note), Tool AI (tool-ai)
+  // Cus (CSKH): Tra cứu (lookup), Debit note (debit-note), Tool AI (tool-ai) (+ Thanh toán for CushcmLH)
   const canViewOverview = isAdmin; 
   const canViewOperations = isAdmin; 
   const canViewDataPayment = isAdmin || isDocs || isCus; 
@@ -305,7 +306,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {(isAdmin || isDocs || isCus) && (
                 <MenuItem active={currentPage === 'lookup'} onClick={(e) => handleNavigate(e, 'lookup')} icon={Search} label="Tra cứu" />
               )}
-              {(isAdmin || isDocs) && (
+              {(isAdmin || isDocs || isCusPaymentAllowed) && (
                 <MenuItem active={currentPage === 'payment'} onClick={(e) => handleNavigate(e, 'payment')} icon={Landmark} label="Thanh Toán" />
               )}
               {isAdmin && (

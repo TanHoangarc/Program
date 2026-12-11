@@ -548,11 +548,12 @@ async function startServer() {
     });
 
     app.post(["/api/data/save", "/data/save"], async (req, res) => {
-        const { role, ...data } = req.body; 
+        const { role, username, ...data } = req.body; 
         const safeData = sanitizePayload(data);
         const userRole = (role || '').toLowerCase();
         const isAdmin = userRole === 'admin';
-        const isDocs = userRole === 'docs';
+        const isCusPaymentUser = userRole === 'cus' && String(username || '').trim().toLowerCase() === 'cushcmlh';
+        const isDocs = userRole === 'docs' || isCusPaymentUser;
 
         if (!isAdmin && !isDocs) {
             return res.status(403).json({ success: false, message: "No permission to save. Tài khoản CSKH (Cus) không được phép ghi đè dữ liệu backup!" });
