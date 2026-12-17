@@ -33,11 +33,24 @@ export const BookingList: React.FC<BookingListProps> = ({
   const [filterYear, setFilterYear] = useState(''); // ADDED
   const [filterLine, setFilterLine] = useState('');
   const [filterBooking, setFilterBooking] = useState('');
+  const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [showBookingList, setShowBookingList] = useState(false);
   const [isTypingBookingSearch, setIsTypingBookingSearch] = useState(false);
   const bookingDropdownRef = useRef<HTMLDivElement>(null);
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null); // State for highlighting row
+
+  const activeFilterCount = [filterBooking, filterYear, filterMonth, filterLine].filter(
+    (v) => String(v || '').trim() !== ''
+  ).length;
+
+  const clearFilters = () => {
+    setFilterBooking('');
+    setFilterYear('');
+    setFilterMonth('');
+    setFilterLine('');
+    setIsTypingBookingSearch(false);
+  };
   
   // Job Modal State
   const [editingJob, setEditingJob] = useState<JobData | null>(null);
@@ -397,14 +410,67 @@ export const BookingList: React.FC<BookingListProps> = ({
 
   return (
     <div className="w-full h-full pb-10">
-      <div className="flex flex-col md:flex-row justify-between items-end gap-4 mb-6 px-2">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-800">Quản lý Booking</h1>
-          <p className="text-sm text-slate-500 mt-1">Danh sách tổng hợp Booking và chi tiết hóa đơn chi phí</p>
+      <div className="flex flex-col md:flex-row justify-between items-stretch md:items-end gap-3 md:gap-4 mb-4 md:mb-6 px-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h1 className="text-xl md:text-2xl font-bold text-slate-800 truncate">Quản lý Booking</h1>
+            <p className="hidden md:block text-sm text-slate-500 mt-1">Danh sách tổng hợp Booking và chi tiết hóa đơn chi phí</p>
+          </div>
+
+          {/* Mobile Filter Toggle Icon */}
+          <button
+            type="button"
+            onClick={() => setShowMobileFilters(prev => !prev)}
+            title="Bộ lọc Booking"
+            aria-label="Mở bộ lọc Booking"
+            className={`relative md:hidden p-2.5 rounded-lg border shadow-sm transition-colors shrink-0 ${
+              showMobileFilters || activeFilterCount > 0
+                ? 'bg-teal-50 border-teal-300 text-teal-700'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Filter className="w-4 h-4" />
+            {activeFilterCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-teal-600 text-white text-[10px] font-bold flex items-center justify-center">
+                {activeFilterCount}
+              </span>
+            )}
+          </button>
         </div>
-        <div className="flex items-center space-x-3">
-           <div ref={bookingDropdownRef} className="relative">
-               <div className="glass-panel px-3 py-2 flex items-center space-x-2 rounded-lg text-slate-700">
+
+        <div
+          className={`${
+            showMobileFilters ? 'flex' : 'hidden'
+          } md:flex flex-col md:flex-row md:items-center gap-3 md:space-x-0 bg-white md:bg-transparent p-4 md:p-0 rounded-xl md:rounded-none border border-slate-200 md:border-none shadow-sm md:shadow-none`}
+        >
+           {/* Mobile Filter Panel Header */}
+           <div className="flex items-center justify-between md:hidden pb-1 border-b border-slate-100">
+             <span className="text-xs font-bold uppercase tracking-wide text-slate-600 flex items-center gap-1.5">
+               <Filter className="w-3.5 h-3.5 text-teal-600" /> Bộ lọc Booking
+             </span>
+             <div className="flex items-center gap-2">
+               {activeFilterCount > 0 && (
+                 <button
+                   type="button"
+                   onClick={clearFilters}
+                   className="text-xs text-red-500 hover:text-red-700 font-medium"
+                 >
+                   Xóa lọc
+                 </button>
+               )}
+               <button
+                 type="button"
+                 onClick={() => setShowMobileFilters(false)}
+                 className="p-1 rounded text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                 aria-label="Đóng bộ lọc"
+               >
+                 <X className="w-4 h-4" />
+               </button>
+             </div>
+           </div>
+
+           <div ref={bookingDropdownRef} className="relative w-full md:w-auto">
+               <div className="glass-panel px-3 py-2 flex items-center space-x-2 rounded-lg text-slate-700 border border-slate-200 md:border-transparent">
                    <Search className="w-4 h-4 text-slate-500 shrink-0" />
                    <input 
                       type="text"
@@ -414,7 +480,7 @@ export const BookingList: React.FC<BookingListProps> = ({
                         setFilterBooking(e.target.value);
                         setIsTypingBookingSearch(true);
                       }}
-                      className="bg-transparent border-none text-sm font-medium focus:ring-0 outline-none w-32 md:w-44 placeholder-slate-400 text-slate-700"
+                      className="bg-transparent border-none text-sm font-medium focus:ring-0 outline-none flex-1 md:flex-none w-full md:w-44 placeholder-slate-400 text-slate-700"
                    />
                    {filterBooking && (
                      <button
@@ -435,7 +501,7 @@ export const BookingList: React.FC<BookingListProps> = ({
                        setIsTypingBookingSearch(false);
                        setShowBookingList(prev => !prev);
                      }}
-                     className={`flex items-center gap-1 text-slate-500 hover:text-teal-700 p-0.5 rounded transition-colors ${showBookingList ? 'text-teal-700' : ''}`}
+                     className={`flex items-center gap-1 text-slate-500 hover:text-teal-700 p-0.5 rounded transition-colors shrink-0 ${showBookingList ? 'text-teal-700' : ''}`}
                      title={`Danh sách Booking chưa tạo phiếu chi Local Charge (${unpaidLcBookings.length})`}
                    >
                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${unpaidLcBookings.length > 0 ? 'bg-red-100 text-red-600' : 'bg-slate-100 text-slate-400'}`}>
@@ -446,7 +512,7 @@ export const BookingList: React.FC<BookingListProps> = ({
                </div>
 
                {showBookingList && (
-                 <div className="absolute top-full left-0 mt-1.5 w-72 md:w-80 bg-white rounded-xl shadow-xl border border-slate-200 z-[70] overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+                 <div className="absolute top-full left-0 mt-1.5 w-full md:w-80 bg-white rounded-xl shadow-xl border border-slate-200 z-[70] overflow-hidden animate-in fade-in zoom-in-95 duration-100">
                    <div className="px-3 py-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
                      <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wide">
                        Chưa tạo phiếu chi LC
@@ -489,20 +555,20 @@ export const BookingList: React.FC<BookingListProps> = ({
                )}
            </div>
 
-           <div className="glass-panel px-4 py-2 flex items-center space-x-2 rounded-lg text-slate-700">
-               <Filter className="w-4 h-4 text-slate-500" />
+           <div className="glass-panel px-3 md:px-4 py-2 grid grid-cols-3 md:flex md:items-center gap-2 md:space-x-2 rounded-lg text-slate-700 border border-slate-200 md:border-transparent">
+               <Filter className="hidden md:block w-4 h-4 text-slate-500" />
                <select
                   value={filterYear}
                   onChange={(e) => setFilterYear(e.target.value)}
-                  className="bg-transparent border-none text-sm font-bold focus:ring-0 outline-none cursor-pointer min-w-[70px] text-blue-700"
+                  className="bg-slate-50 md:bg-transparent border border-slate-200 md:border-none rounded md:rounded-none px-2 py-1.5 md:p-0 text-sm font-bold focus:ring-0 outline-none cursor-pointer w-full md:w-auto md:min-w-[70px] text-blue-700"
                >
-                 <option value="">Tất cả</option>
+                 <option value="">Tất cả năm</option>
                  {YEARS.map(y => <option key={y} value={y}>{y}</option>)}
                </select>
                <select
                   value={filterMonth}
                   onChange={(e) => setFilterMonth(e.target.value)}
-                  className="bg-transparent border-none text-sm font-medium focus:ring-0 outline-none cursor-pointer min-w-[120px] text-slate-700"
+                  className="bg-slate-50 md:bg-transparent border border-slate-200 md:border-none rounded md:rounded-none px-2 py-1.5 md:p-0 text-sm font-medium focus:ring-0 outline-none cursor-pointer w-full md:w-auto md:min-w-[120px] text-slate-700"
                >
                  <option value="">Tất cả tháng</option>
                  {MONTHS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
@@ -510,7 +576,7 @@ export const BookingList: React.FC<BookingListProps> = ({
                <select
                   value={filterLine}
                   onChange={(e) => setFilterLine(e.target.value)}
-                  className="bg-transparent border-none text-sm font-medium focus:ring-0 outline-none cursor-pointer min-w-[100px] text-slate-700"
+                  className="bg-slate-50 md:bg-transparent border border-slate-200 md:border-none rounded md:rounded-none px-2 py-1.5 md:p-0 text-sm font-medium focus:ring-0 outline-none cursor-pointer w-full md:w-auto md:min-w-[100px] text-slate-700"
                >
                  <option value="">Tất cả Line</option>
                  {lines.map(l => <option key={l.id} value={l.code}>{l.code}</option>)}
@@ -524,17 +590,17 @@ export const BookingList: React.FC<BookingListProps> = ({
           <table className="w-full text-sm text-left">
             <thead className="bg-white/40 text-slate-600 border-b border-white/40">
               <tr>
-                <th className="px-6 py-4 font-bold uppercase text-[10px] tracking-wider">Tháng</th>
-                <th className="px-6 py-4 font-bold uppercase text-[10px] tracking-wider">Booking</th>
-                <th className="px-6 py-4 font-bold uppercase text-[10px] tracking-wider">Line</th>
-                <th className="px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-center">Số Job</th>
-                <th className="px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-right">Tổng Thu</th>
-                <th className="px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-right">Tổng Chi</th>
-                <th className="px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-right">Chênh lệch</th>
-                <th className="px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-right">Profit</th>
-                <th className="px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-center">Cont</th>
-                <th className="px-2 py-4 w-12"></th>
-                <th className="px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-center w-16">Chức năng</th>
+                <th className="px-3 md:px-6 py-3 md:py-4 font-bold uppercase text-[10px] tracking-wider whitespace-nowrap">Tháng/Năm</th>
+                <th className="px-3 md:px-6 py-3 md:py-4 font-bold uppercase text-[10px] tracking-wider">Booking</th>
+                <th className="hidden md:table-cell px-6 py-4 font-bold uppercase text-[10px] tracking-wider">Line</th>
+                <th className="hidden md:table-cell px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-center">Số Job</th>
+                <th className="hidden md:table-cell px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-right">Tổng Thu</th>
+                <th className="hidden md:table-cell px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-right">Tổng Chi</th>
+                <th className="hidden md:table-cell px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-right">Chênh lệch</th>
+                <th className="hidden md:table-cell px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-right">Profit</th>
+                <th className="hidden md:table-cell px-6 py-4 font-bold uppercase text-[10px] tracking-wider text-center">Cont</th>
+                <th className="hidden md:table-cell px-2 py-4 w-12"></th>
+                <th className="px-2 md:px-6 py-3 md:py-4 font-bold uppercase text-[10px] tracking-wider text-center w-14 md:w-16">Chức năng</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/40">
@@ -574,36 +640,36 @@ export const BookingList: React.FC<BookingListProps> = ({
                     key={booking.bookingId} 
                     className={`transition-colors group ${selectedRowId === booking.bookingId ? 'bg-yellow-50 hover:bg-yellow-100' : 'hover:bg-white/40'}`}
                   >
-                    <td className="px-6 py-4 font-medium text-slate-500 cursor-pointer" onClick={() => handleOpenBooking(booking)}>T{booking.month}/{booking.year}</td>
-                    <td className="px-6 py-4 text-blue-700 font-bold cursor-pointer hover:underline" onClick={() => handleOpenBooking(booking)}>
+                    <td className="px-3 md:px-6 py-3 md:py-4 font-medium text-slate-500 cursor-pointer whitespace-nowrap" onClick={() => handleOpenBooking(booking)}>T{booking.month}/{booking.year}</td>
+                    <td className="px-3 md:px-6 py-3 md:py-4 text-blue-700 font-bold cursor-pointer hover:underline" onClick={() => handleOpenBooking(booking)}>
                         <div className="flex items-center">
                             {hasExtension && (
                                 <span className={`inline-block w-2 h-2 mr-2 rounded-full shadow-sm flex-shrink-0 ${allExtLocked ? 'bg-green-500' : 'bg-orange-500'}`} title={allExtLocked ? "Gia hạn đã khóa" : "Có gia hạn"}></span>
                             )}
-                            <span className="truncate">{booking.bookingId}</span>
+                            <span className="break-all md:truncate">{booking.bookingId}</span>
                         </div>
                     </td>
-                    <td className="px-6 py-4 text-slate-600">{booking.line}</td>
-                    <td className="px-6 py-4 text-center"><span className="bg-slate-100/80 text-slate-600 px-2 py-1 rounded-md text-[10px] font-bold border border-slate-200/50">{booking.jobCount}</span></td>
-                    <td className="px-6 py-4 text-right text-slate-600">{formatCurrency(booking.totalSell)}</td>
-                    <td className="px-6 py-4 text-right font-medium text-red-600">{formatCurrency(booking.totalCost)}</td>
-                    <td className={`px-6 py-4 text-right font-bold ${diff !== 0 ? 'text-orange-600' : 'text-slate-300'}`}>{formatCurrency(diff)}</td>
-                    <td className={`px-6 py-4 text-right font-bold ${booking.totalProfit >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>{formatCurrency(booking.totalProfit)}</td>
-                    <td className="px-6 py-4 text-center text-slate-500">
+                    <td className="hidden md:table-cell px-6 py-4 text-slate-600">{booking.line}</td>
+                    <td className="hidden md:table-cell px-6 py-4 text-center"><span className="bg-slate-100/80 text-slate-600 px-2 py-1 rounded-md text-[10px] font-bold border border-slate-200/50">{booking.jobCount}</span></td>
+                    <td className="hidden md:table-cell px-6 py-4 text-right text-slate-600">{formatCurrency(booking.totalSell)}</td>
+                    <td className="hidden md:table-cell px-6 py-4 text-right font-medium text-red-600">{formatCurrency(booking.totalCost)}</td>
+                    <td className={`hidden md:table-cell px-6 py-4 text-right font-bold ${diff !== 0 ? 'text-orange-600' : 'text-slate-300'}`}>{formatCurrency(diff)}</td>
+                    <td className={`hidden md:table-cell px-6 py-4 text-right font-bold ${booking.totalProfit >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>{formatCurrency(booking.totalProfit)}</td>
+                    <td className="hidden md:table-cell px-6 py-4 text-center text-slate-500">
                        <div className="flex flex-col text-[10px] items-center gap-1">
                           {booking.totalCont20 > 0 && <span className="px-1.5 py-0.5 bg-blue-100/50 text-blue-700 rounded border border-blue-200/50">{booking.totalCont20} x 20'</span>}
                           {booking.totalCont40 > 0 && <span className="px-1.5 py-0.5 bg-purple-100/50 text-purple-700 rounded border border-purple-200/50">{booking.totalCont40} x 40'</span>}
                           {booking.totalCont20 === 0 && booking.totalCont40 === 0 && <span>-</span>}
                        </div>
                     </td>
-                    <td className="px-2 py-4 text-center">
+                    <td className="hidden md:table-cell px-2 py-4 text-center">
                         {hasMissingFile && (
                             <div title="Thiếu file đính kèm Hóa đơn (Local Charge / Gia hạn)" className="flex justify-center">
                                 <AlertCircle className="w-4 h-4 text-purple-600" />
                             </div>
                         )}
                     </td>
-                    <td className="px-6 py-4 text-center relative action-menu-container">
+                    <td className="px-2 md:px-6 py-3 md:py-4 text-center relative action-menu-container">
                        <button onClick={(e) => { e.stopPropagation(); setActiveMenuId(activeMenuId === booking.bookingId ? null : booking.bookingId); }} className={`p-1.5 rounded-full hover:bg-white/50 transition-all ${activeMenuId === booking.bookingId ? 'bg-white shadow-md text-teal-600' : 'text-slate-400 hover:text-slate-600'}`}>
                          <MoreVertical className="w-4 h-4" />
                        </button>
@@ -626,7 +692,7 @@ export const BookingList: React.FC<BookingListProps> = ({
               })}
             </tbody>
             {bookingData.length > 0 && (
-              <tfoot className="bg-white/30 border-t border-white/40 font-bold text-slate-800 text-xs uppercase">
+              <tfoot className="hidden md:table-footer-group bg-white/30 border-t border-white/40 font-bold text-slate-800 text-xs uppercase">
                 <tr>
                   <td colSpan={4} className="px-6 py-4 text-right">Tổng cộng (Tất cả):</td>
                   <td className="px-6 py-4 text-right text-blue-600">{formatCurrency(totals.sell)}</td>
@@ -640,7 +706,7 @@ export const BookingList: React.FC<BookingListProps> = ({
           </table>
         </div>
          {totalPages > 1 && (
-          <div className="px-6 py-4 border-t border-white/40 bg-white/30 flex justify-between items-center text-xs text-slate-600">
+          <div className="px-3 md:px-6 py-3 md:py-4 border-t border-white/40 bg-white/30 flex flex-col sm:flex-row gap-2 sm:gap-0 justify-between items-center text-xs text-slate-600">
             <div>Trang {currentPage} / {totalPages} (Tổng {bookingData.length} bookings)</div>
             <div className="flex space-x-1.5">
               <button onClick={() => setCurrentPage(p => Math.max(1, p - 1))} disabled={currentPage === 1} className="p-1.5 rounded-lg border border-white/60 hover:bg-white/60 disabled:opacity-50 transition-colors"><ChevronLeft className="w-4 h-4" /></button>
