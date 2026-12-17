@@ -43,6 +43,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
   const closeTimer = useRef<NodeJS.Timeout | null>(null);
+  const headerRef = useRef<HTMLElement>(null);
 
   const [avatarVersion, setAvatarVersion] = useState(0);
   const [isAvatarModalOpen, setIsAvatarModalOpen] = useState(false);
@@ -129,6 +130,22 @@ export const Header: React.FC<HeaderProps> = ({
     };
   }, []);
 
+  // Close active dropdown when clicking/tapping outside the header
+  useEffect(() => {
+    if (!activeDropdown) return;
+    const handleOutside = (event: MouseEvent | TouchEvent) => {
+      if (headerRef.current && !headerRef.current.contains(event.target as Node)) {
+        setActiveDropdown(null);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [activeDropdown]);
+
   const toggleDropdown = (name: string) => {
     if (closeTimer.current) clearTimeout(closeTimer.current);
     
@@ -148,10 +165,12 @@ export const Header: React.FC<HeaderProps> = ({
         onMarkUpdatesRead();
       }
 
-      // Start the auto-close timer
-      closeTimer.current = setTimeout(() => {
-        setActiveDropdown(null);
-      }, 2000);
+      // Start the auto-close timer only on hover-capable (desktop) devices
+      if (typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches) {
+        closeTimer.current = setTimeout(() => {
+          setActiveDropdown(null);
+        }, 2000);
+      }
     }
   };
 
@@ -163,7 +182,7 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   const handleMouseLeave = () => {
-    if (activeDropdown) {
+    if (activeDropdown && typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches) {
       if (closeTimer.current) clearTimeout(closeTimer.current);
       closeTimer.current = setTimeout(() => {
         setActiveDropdown(null);
@@ -172,31 +191,33 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="h-16 bg-white/80 backdrop-blur-md border-b border-slate-200 flex items-center justify-between px-4 md:px-8 sticky top-0 z-40 shrink-0">
+    <header ref={headerRef} className="h-16 bg-white/80 backdrop-blur-md border-b border-slate-200 flex items-center justify-between px-2.5 sm:px-4 md:px-8 sticky top-0 z-40 shrink-0">
       {/* Left side: Mobile Menu Toggle */}
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-2 sm:gap-4 shrink-0">
         <button 
           onClick={onMobileMenuToggle}
-          className="md:hidden p-2 text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
+          className="md:hidden w-10 h-10 flex items-center justify-center text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
+          aria-label="Mở menu"
         >
           <Menu className="w-6 h-6" />
         </button>
       </div>
 
       {/* Right side: Actions & User */}
-      <div className="flex items-center gap-2 md:gap-4">
-        <div className="hidden sm:flex items-center gap-1">
+      <div className="flex items-center gap-1 sm:gap-2 md:gap-4 min-w-0">
+        <div className="flex items-center gap-0.5 sm:gap-1">
           {/* Message Icon - Admin Only */}
           {currentUser?.role?.toLowerCase() === 'admin' && (
-            <div className="relative">
+            <div className="sm:relative">
               <button 
                 onClick={() => toggleDropdown('messages')}
-                className={`p-2 rounded-lg transition-all relative ${activeDropdown === 'messages' ? 'text-blue-600 bg-blue-50' : 'text-slate-500 hover:text-blue-600 hover:bg-blue-50'}`}
-                title="Yêu cầu thanh toán"
+                className={`w-9 h-9 sm:w-auto sm:h-auto sm:p-2 flex items-center justify-center rounded-lg transition-all relative ${activeDropdown === 'messages' ? 'text-blue-600 bg-blue-50' : 'text-slate-500 hover:text-blue-600 hover:bg-blue-50'}`}
+                title="Tin nhắn / Yêu cầu thanh toán"
+                aria-label="Tin nhắn"
               >
-                <MessageSquare className="w-5 h-5" />
+                <MessageSquare className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
                 {pendingPayments.length > 0 && (
-                  <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] bg-blue-500 text-white text-[10px] font-bold rounded-full border-2 border-white flex items-center justify-center px-1">
+                  <span className="absolute top-0.5 right-0.5 sm:top-1.5 sm:right-1.5 min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] bg-blue-500 text-white text-[9px] sm:text-[10px] font-bold rounded-full border-2 border-white flex items-center justify-center px-0.5 sm:px-1">
                     {pendingPayments.length}
                   </span>
                 )}
@@ -206,13 +227,13 @@ export const Header: React.FC<HeaderProps> = ({
                 <div 
                   onMouseEnter={handleMouseEnter}
                   onMouseLeave={handleMouseLeave}
-                  className="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-2xl border border-slate-100 py-2 z-50 animate-in fade-in slide-in-from-top-2"
+                  className="absolute left-3 right-3 top-full mt-2 sm:left-auto sm:right-0 sm:top-auto sm:w-80 bg-white rounded-xl shadow-2xl border border-slate-100 py-2 z-50 animate-in fade-in slide-in-from-top-2"
                 >
                   <div className="px-4 py-2 border-b border-slate-50 flex justify-between items-center">
                     <h3 className="text-sm font-bold text-slate-800">Tin nhắn</h3>
                     <span className="text-[10px] bg-blue-100 text-blue-600 px-2 py-0.5 rounded-full font-bold">{pendingPayments.length} chờ duyệt</span>
                   </div>
-                  <div className="max-h-96 overflow-y-auto custom-scrollbar">
+                  <div className="max-h-[65vh] sm:max-h-96 overflow-y-auto custom-scrollbar">
                     {pendingPayments.length > 0 ? (
                       pendingPayments.map(payment => (
                         <div 
@@ -245,14 +266,16 @@ export const Header: React.FC<HeaderProps> = ({
           )}
 
           {/* Notification Icon */}
-          <div className="relative">
+          <div className="sm:relative">
             <button 
               onClick={() => toggleDropdown('notifications')}
-              className={`p-2 rounded-lg transition-all relative ${activeDropdown === 'notifications' ? 'text-teal-600 bg-teal-50' : 'text-slate-500 hover:text-teal-600 hover:bg-teal-50'}`}
+              className={`w-9 h-9 sm:w-auto sm:h-auto sm:p-2 flex items-center justify-center rounded-lg transition-all relative ${activeDropdown === 'notifications' ? 'text-teal-600 bg-teal-50' : 'text-slate-500 hover:text-teal-600 hover:bg-teal-50'}`}
+              title="Thông báo"
+              aria-label="Thông báo"
             >
-              <Bell className="w-5 h-5" />
+              <Bell className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
               {unreadNotificationsCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] bg-red-500 text-white text-[10px] font-bold rounded-full border-2 border-white flex items-center justify-center px-1">
+                <span className="absolute top-0.5 right-0.5 sm:top-1.5 sm:right-1.5 min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] bg-red-500 text-white text-[9px] sm:text-[10px] font-bold rounded-full border-2 border-white flex items-center justify-center px-0.5 sm:px-1">
                   {unreadNotificationsCount}
                 </span>
               )}
@@ -262,13 +285,13 @@ export const Header: React.FC<HeaderProps> = ({
               <div 
                 onMouseEnter={handleMouseEnter}
                 onMouseLeave={handleMouseLeave}
-                className="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-2xl border border-slate-100 py-2 z-50 animate-in fade-in slide-in-from-top-2"
+                className="absolute left-3 right-3 top-full mt-2 sm:left-auto sm:right-0 sm:top-auto sm:w-80 bg-white rounded-xl shadow-2xl border border-slate-100 py-2 z-50 animate-in fade-in slide-in-from-top-2"
               >
                 <div className="px-4 py-2 border-b border-slate-50 flex justify-between items-center">
                   <h3 className="text-sm font-bold text-slate-800">Thông báo</h3>
                   <span className="text-[10px] bg-teal-100 text-teal-600 px-2 py-0.5 rounded-full font-bold">{unreadNotificationsCount} mới</span>
                 </div>
-                <div className="max-h-96 overflow-y-auto custom-scrollbar">
+                <div className="max-h-[65vh] sm:max-h-96 overflow-y-auto custom-scrollbar">
                   {notifications.length > 0 ? (
                     notifications.map(notif => (
                       <div key={notif.id} className={`px-4 py-3 hover:bg-slate-50 border-b border-slate-50 last:border-0 transition-colors ${!notif.isRead ? 'bg-teal-50/30' : ''}`}>
@@ -293,14 +316,16 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* Info/Updates Icon */}
-          <div className="relative">
+          <div className="sm:relative">
             <button 
               onClick={() => toggleDropdown('updates')}
-              className={`p-2 rounded-lg transition-all relative ${activeDropdown === 'updates' ? 'text-blue-600 bg-blue-50' : 'text-slate-500 hover:text-blue-600 hover:bg-blue-50'}`}
+              className={`w-9 h-9 sm:w-auto sm:h-auto sm:p-2 flex items-center justify-center rounded-lg transition-all relative ${activeDropdown === 'updates' ? 'text-blue-600 bg-blue-50' : 'text-slate-500 hover:text-blue-600 hover:bg-blue-50'}`}
+              title="Thông tin"
+              aria-label="Thông tin"
             >
-              <Info className="w-5 h-5" />
+              <Info className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
               {unreadUpdatesCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] bg-blue-500 text-white text-[10px] font-bold rounded-full border-2 border-white flex items-center justify-center px-1">
+                <span className="absolute top-0.5 right-0.5 sm:top-1.5 sm:right-1.5 min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] bg-blue-500 text-white text-[9px] sm:text-[10px] font-bold rounded-full border-2 border-white flex items-center justify-center px-0.5 sm:px-1">
                   {unreadUpdatesCount}
                 </span>
               )}
@@ -310,13 +335,13 @@ export const Header: React.FC<HeaderProps> = ({
               <div 
                 onMouseEnter={handleMouseEnter}
                 onMouseLeave={handleMouseLeave}
-                className="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-2xl border border-slate-100 py-2 z-50 animate-in fade-in slide-in-from-top-2"
+                className="absolute left-3 right-3 top-full mt-2 sm:left-auto sm:right-0 sm:top-auto sm:w-80 bg-white rounded-xl shadow-2xl border border-slate-100 py-2 z-50 animate-in fade-in slide-in-from-top-2"
               >
                 <div className="px-4 py-2 border-b border-slate-50 flex justify-between items-center">
                   <h3 className="text-sm font-bold text-slate-800">Thông tin</h3>
                   <span className="text-[10px] bg-blue-100 text-blue-600 px-2 py-0.5 rounded-full font-bold">{unreadUpdatesCount} mới</span>
                 </div>
-                <div className="max-h-96 overflow-y-auto custom-scrollbar">
+                <div className="max-h-[65vh] sm:max-h-96 overflow-y-auto custom-scrollbar">
                   {updates.length > 0 ? (
                     updates.map(update => (
                       <div key={update.id} className={`px-4 py-3 hover:bg-slate-50 border-b border-slate-50 last:border-0 transition-colors ${!update.isRead ? 'bg-blue-50/30' : ''}`}>
@@ -343,19 +368,21 @@ export const Header: React.FC<HeaderProps> = ({
           {currentUser?.role?.toLowerCase() === 'admin' && (
             <>
               {/* Settings Icon */}
-              <div className="relative">
+              <div className="sm:relative">
                 <button 
                   onClick={() => toggleDropdown('settings')}
-                  className={`p-2 rounded-lg transition-all ${activeDropdown === 'settings' ? 'text-teal-600 bg-teal-50' : 'text-slate-500 hover:text-teal-600 hover:bg-teal-50'}`}
+                  className={`w-9 h-9 sm:w-auto sm:h-auto sm:p-2 flex items-center justify-center rounded-lg transition-all ${activeDropdown === 'settings' ? 'text-teal-600 bg-teal-50' : 'text-slate-500 hover:text-teal-600 hover:bg-teal-50'}`}
+                  title="Cài đặt hệ thống"
+                  aria-label="Cài đặt"
                 >
-                  <Settings className="w-5 h-5" />
+                  <Settings className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
                 </button>
 
                 {activeDropdown === 'settings' && (
                   <div 
                     onMouseEnter={handleMouseEnter}
                     onMouseLeave={handleMouseLeave}
-                    className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-2xl border border-slate-100 py-2 z-50 animate-in fade-in slide-in-from-top-2"
+                    className="absolute left-3 right-3 top-full mt-2 sm:left-auto sm:right-0 sm:top-auto sm:w-56 bg-white rounded-xl shadow-2xl border border-slate-100 py-2 z-50 animate-in fade-in slide-in-from-top-2"
                   >
                     <div className="px-4 py-2 border-b border-slate-50">
                       <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Cài đặt hệ thống</h3>
@@ -401,19 +428,21 @@ export const Header: React.FC<HeaderProps> = ({
               </div>
 
               {/* Management Icon */}
-              <div className="relative">
+              <div className="sm:relative">
                 <button 
                   onClick={() => toggleDropdown('management')}
-                  className={`p-2 rounded-lg transition-all ${activeDropdown === 'management' ? 'text-teal-600 bg-teal-50' : 'text-slate-500 hover:text-teal-600 hover:bg-teal-50'}`}
+                  className={`w-9 h-9 sm:w-auto sm:h-auto sm:p-2 flex items-center justify-center rounded-lg transition-all ${activeDropdown === 'management' ? 'text-teal-600 bg-teal-50' : 'text-slate-500 hover:text-teal-600 hover:bg-teal-50'}`}
+                  title="Quản lý"
+                  aria-label="Quản lý"
                 >
-                  <Briefcase className="w-5 h-5" />
+                  <Briefcase className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
                 </button>
 
                 {activeDropdown === 'management' && (
                   <div 
                     onMouseEnter={handleMouseEnter}
                     onMouseLeave={handleMouseLeave}
-                    className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-2xl border border-slate-100 py-2 z-50 animate-in fade-in slide-in-from-top-2"
+                    className="absolute left-3 right-3 top-full mt-2 sm:left-auto sm:right-0 sm:top-auto sm:w-56 bg-white rounded-xl shadow-2xl border border-slate-100 py-2 z-50 animate-in fade-in slide-in-from-top-2"
                   >
                     <div className="px-4 py-2 border-b border-slate-50">
                       <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Quản lý</h3>
@@ -450,10 +479,10 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Online Users Pill - Hiển thị ai Online */}
-        <div className="relative hidden md:block">
+        <div className="md:relative">
           <button
             onClick={() => toggleDropdown('online_users')}
-            className={`flex items-center gap-2 px-2.5 py-1.5 rounded-full border transition-all ${
+            className={`hidden md:flex items-center gap-2 px-2.5 py-1.5 rounded-full border transition-all ${
               activeDropdown === 'online_users'
                 ? 'bg-emerald-50 border-emerald-300 text-emerald-800 shadow-sm'
                 : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
@@ -485,7 +514,7 @@ export const Header: React.FC<HeaderProps> = ({
             <div 
               onMouseEnter={handleMouseEnter}
               onMouseLeave={handleMouseLeave}
-              className="absolute right-0 mt-2 w-80 bg-white rounded-2xl shadow-2xl border border-slate-100 py-3 z-50 animate-in fade-in slide-in-from-top-2"
+              className="absolute left-3 right-3 top-full mt-2 md:left-auto md:right-0 md:top-auto md:w-80 bg-white rounded-2xl shadow-2xl border border-slate-100 py-3 z-50 animate-in fade-in slide-in-from-top-2"
             >
               <div className="px-4 pb-2.5 border-b border-slate-100 flex justify-between items-center">
                 <div>
@@ -554,7 +583,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="h-8 w-[1px] bg-slate-200 mx-1 hidden sm:block"></div>
 
         {/* Current User Profile & Avatar */}
-        <div className="flex items-center gap-3 pl-2">
+        <div className="flex items-center gap-2 sm:gap-3 pl-1 sm:pl-2 shrink-0">
           <div className="flex flex-col items-end hidden sm:flex">
             <span className="text-sm font-bold text-slate-800 leading-none">
               {currentUser?.username || 'Guest'}
@@ -570,10 +599,10 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           </div>
           
-          <div className="relative">
+          <div className="sm:relative">
             <button 
               onClick={() => toggleDropdown('user')}
-              className="w-10 h-10 rounded-full relative p-0.5 ring-2 ring-teal-500/40 hover:ring-teal-600 transition-all shadow-md overflow-hidden bg-white hover:scale-105"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full relative p-0.5 ring-2 ring-teal-500/40 hover:ring-teal-600 transition-all shadow-md overflow-hidden bg-white hover:scale-105"
               title={`Đang đăng nhập: ${currentUser?.username || 'Guest'}`}
             >
               <img
@@ -584,14 +613,14 @@ export const Header: React.FC<HeaderProps> = ({
                   (e.target as HTMLElement).style.display = 'none';
                 }}
               />
-              <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-white rounded-full"></span>
+              <span className="absolute bottom-0 right-0 w-2.5 h-2.5 sm:w-3 sm:h-3 bg-emerald-500 border-2 border-white rounded-full"></span>
             </button>
             
             {activeDropdown === 'user' && (
               <div 
                 onMouseEnter={handleMouseEnter}
                 onMouseLeave={handleMouseLeave}
-                className="absolute right-0 mt-2 w-64 bg-white rounded-2xl shadow-2xl border border-slate-100 py-2.5 z-50 animate-in fade-in slide-in-from-top-2"
+                className="absolute left-3 right-3 top-full mt-2 sm:left-auto sm:right-0 sm:top-auto sm:w-64 bg-white rounded-2xl shadow-2xl border border-slate-100 py-2.5 z-50 animate-in fade-in slide-in-from-top-2"
               >
                 {/* Profile Header */}
                 <div className="px-4 py-3 border-b border-slate-100 flex items-center gap-3">
