@@ -1199,34 +1199,37 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
 
   // Dynamic grid configuration based on selected Line
   const gridConfig = line === "MSC" ? "md:grid-cols-6" : "md:grid-cols-5";
+  const canCopyPending =
+    currentUser?.role === 'Admin' ||
+    (currentUser?.username || '').trim().toLowerCase().startsWith('cushcm');
 
   return (
-    <div className="p-8 w-full h-full flex flex-col overflow-hidden">
+    <div className="p-3 sm:p-5 md:p-8 w-full h-full flex flex-col overflow-hidden">
 
       {/* HEADER */}
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center space-x-3">
-            <div className="p-2 bg-emerald-100 text-emerald-600 rounded-lg">
-            <CreditCard className="w-6 h-6" />
+      <div className="flex items-center justify-between gap-2 mb-4 md:mb-6 shrink-0">
+        <div className="flex items-center space-x-2.5 md:space-x-3 min-w-0">
+            <div className="p-2 bg-emerald-100 text-emerald-600 rounded-lg shrink-0">
+            <CreditCard className="w-5 h-5 md:w-6 md:h-6" />
             </div>
-            <h1 className="text-3xl font-bold text-slate-800">Thanh Toán MBL</h1>
+            <h1 className="text-xl sm:text-2xl md:text-3xl font-bold text-slate-800 truncate">Thanh Toán MBL</h1>
         </div>
         {/* Only show Manual Sync for NON-Docs, NON-Admin, and NON-CushcmLH users. Docs & CushcmLH sync payment requests automatically. */}
         {currentUser?.role !== 'Docs' && currentUser?.role !== 'Admin' && (currentUser?.username || '').trim().toLowerCase() !== 'cushcmlh' && onSendPending && (
              <button 
                 onClick={() => onSendPending()} 
-                className="bg-amber-100 text-amber-700 px-4 py-2 rounded-lg font-bold text-sm hover:bg-amber-200 transition-colors flex items-center"
+                className="bg-amber-100 text-amber-700 px-3 md:px-4 py-2 rounded-lg font-bold text-xs md:text-sm hover:bg-amber-200 transition-colors flex items-center shrink-0 whitespace-nowrap"
              >
-                 <Send className="w-4 h-4 mr-2" /> Đồng bộ Admin
+                 <Send className="w-3.5 h-3.5 md:w-4 md:h-4 mr-1.5 md:mr-2" /> Đồng bộ Admin
              </button>
         )}
       </div>
 
       {/* CONTENT */}
-      <div className="flex-1 overflow-y-auto custom-scrollbar pb-20 space-y-10">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar pb-20 space-y-5 md:space-y-10">
 
         {/* FORM */}
-        <div className="glass-panel p-6 rounded-2xl border relative">
+        <div className="glass-panel p-4 md:p-6 rounded-2xl border relative">
 
           {isUploading && (
             <div className="absolute inset-0 bg-white/70 flex items-center justify-center rounded-2xl z-20">
@@ -1234,22 +1237,22 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
             </div>
           )}
 
-          <div className="flex justify-between items-center mb-4">
+          <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
              <h2 className="text-sm font-bold text-slate-700 flex items-center">
-                <Plus className="w-4 h-4 mr-2 text-emerald-600" />
+                <Plus className="w-4 h-4 mr-2 text-emerald-600 shrink-0" />
                 Tạo yêu cầu thanh toán
              </h2>
-             <div className="flex space-x-2">
-                 <button onClick={() => setType('Local Charge')} className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border ${type === 'Local Charge' ? 'bg-blue-600 text-white border-blue-600 shadow-md' : 'bg-white text-slate-600 hover:bg-slate-50 border-slate-200'}`}>Local Charge</button>
-                 <button onClick={() => setType('Deposit')} className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border ${type === 'Deposit' ? 'bg-purple-600 text-white border-purple-600 shadow-md' : 'bg-white text-slate-600 hover:bg-slate-50 border-slate-200'}`}>Deposit</button>
-                 <button onClick={() => setType('Demurrage')} className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border ${type === 'Demurrage' ? 'bg-orange-600 text-white border-orange-600 shadow-md' : 'bg-white text-slate-600 hover:bg-slate-50 border-slate-200'}`}>Demurrage</button>
+             <div className="grid grid-cols-3 sm:flex gap-1.5 sm:gap-2 w-full sm:w-auto">
+                 <button type="button" onClick={() => setType('Local Charge')} className={`min-h-[40px] sm:min-h-0 px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg text-xs font-bold transition-all border whitespace-nowrap ${type === 'Local Charge' ? 'bg-blue-600 text-white border-blue-600 shadow-md' : 'bg-white text-slate-600 hover:bg-slate-50 border-slate-200'}`}>Local Charge</button>
+                 <button type="button" onClick={() => setType('Deposit')} className={`min-h-[40px] sm:min-h-0 px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg text-xs font-bold transition-all border whitespace-nowrap ${type === 'Deposit' ? 'bg-purple-600 text-white border-purple-600 shadow-md' : 'bg-white text-slate-600 hover:bg-slate-50 border-slate-200'}`}>Deposit</button>
+                 <button type="button" onClick={() => setType('Demurrage')} className={`min-h-[40px] sm:min-h-0 px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg text-xs font-bold transition-all border whitespace-nowrap ${type === 'Demurrage' ? 'bg-orange-600 text-white border-orange-600 shadow-md' : 'bg-white text-slate-600 hover:bg-slate-50 border-slate-200'}`}>Demurrage</button>
              </div>
           </div>
 
-          <form onSubmit={handleCreateRequest} className={`grid grid-cols-1 ${gridConfig} gap-4 items-end`}>
+          <form onSubmit={handleCreateRequest} className={`grid grid-cols-2 ${gridConfig} gap-3 md:gap-4 items-end`}>
 
             {/* Line */}
-            <div className="w-full">
+            <div className={`w-full ${line === "MSC" ? "col-span-1" : "col-span-2 md:col-span-1"}`}>
               <label className="block text-[10px] font-bold mb-1.5 text-slate-600">Mã Line</label>
               <select
                 value={line}
@@ -1265,7 +1268,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
 
             {/* MSC POD - Conditional */}
             {line === "MSC" && (
-              <div className="w-full animate-in fade-in zoom-in-95 duration-200">
+              <div className="w-full col-span-1 animate-in fade-in zoom-in-95 duration-200">
                 <label className="block text-[10px] font-bold mb-1.5 text-blue-600">POD (MSC)</label>
                 <div className="flex bg-white rounded-xl border p-1 h-11 items-center">
                   <button
@@ -1291,7 +1294,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
             )}
 
             {/* Booking */}
-            <div className="w-full">
+            <div className="w-full col-span-2 md:col-span-1">
               <label className="block text-[10px] font-bold mb-1.5 text-slate-600">Booking</label>
               <input
                 value={booking}
@@ -1302,16 +1305,17 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
             </div>
 
             {/* Amount */}
-            <div className="w-full">
+            <div className="w-full col-span-2 md:col-span-1">
               <label className="block text-[10px] font-bold mb-1.5 text-slate-600">Số tiền</label>
               <input
+                inputMode="numeric"
                 value={amount ? new Intl.NumberFormat().format(amount) : ""}
                 onChange={e => {
                   const val = e.target.value.replace(/[,.]/g, "");
                   const v = Number(val);
                   if (!isNaN(v)) setAmount(v);
                 }}
-                className="glass-input w-full px-3 rounded-xl h-11 text-sm text-right font-bold text-red-600 focus:ring-2 focus:ring-emerald-500 placeholder-slate-300"
+                className="glass-input w-full px-3 rounded-xl h-11 text-sm text-right font-bold text-red-600 tabular-nums focus:ring-2 focus:ring-emerald-500 placeholder-slate-300"
                 placeholder="0"
               />
             </div>
@@ -1328,7 +1332,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
             </div>
 
             {/* Buttons */}
-            <div className="flex items-center space-x-2 h-11">
+            <div className="col-span-2 md:col-span-1 flex items-center gap-2 h-11">
               <input
                 type="file"
                 ref={fileInputRef}
@@ -1343,24 +1347,24 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className={`flex-1 h-full rounded-xl border text-xs font-bold transition-colors flex items-center justify-center
+                className={`flex-1 h-full rounded-xl border text-xs font-bold transition-colors flex items-center justify-center px-2 min-w-0
                   ${invoiceFile 
                     ? "bg-emerald-50 border-emerald-300 text-emerald-700"
                     : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
                   }`}
               >
                 {invoiceFile ? (
-                  <CheckCircle className="w-4 h-4 mr-1.5" />
+                  <CheckCircle className="w-4 h-4 mr-1.5 shrink-0" />
                 ) : (
-                  <Upload className="w-4 h-4 mr-1.5" />
+                  <Upload className="w-4 h-4 mr-1.5 shrink-0" />
                 )}
-                {invoiceFile ? "Đã chọn" : "Up HĐ"}
+                <span className="truncate">{invoiceFile ? "Đã chọn HĐ" : "Up HĐ"}</span>
               </button>
 
               <button
                 type="submit"
                 disabled={isUploading}
-                className="h-full bg-emerald-600 hover:bg-emerald-700 text-white px-5 rounded-xl font-bold shadow-md hover:shadow-lg transition-all flex items-center justify-center min-w-[80px]"
+                className="h-full bg-emerald-600 hover:bg-emerald-700 text-white px-5 rounded-xl font-bold shadow-md hover:shadow-lg transition-all flex items-center justify-center min-w-[96px] md:min-w-[80px] shrink-0"
               >
                 {isUploading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -1376,10 +1380,11 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
         {/* PENDING LIST */}
         <div className="glass-panel rounded-2xl overflow-hidden border">
 
-          <div className="bg-orange-50 px-6 py-4 flex justify-between items-center">
-            <div className="flex items-center space-x-2">
-              <h3 className="font-bold uppercase text-orange-800 flex items-center">
-                <AlertCircle className="w-4 h-4 mr-2" /> Danh sách chờ thanh toán
+          <div className="bg-orange-50 px-4 md:px-6 py-3 md:py-4 flex justify-between items-center gap-2">
+            <div className="flex items-center space-x-2 min-w-0">
+              <h3 className="font-bold uppercase text-orange-800 text-xs sm:text-sm md:text-base flex items-center min-w-0">
+                <AlertCircle className="w-4 h-4 mr-1.5 md:mr-2 shrink-0" />
+                <span className="truncate">Danh sách chờ thanh toán</span>
               </h3>
               {onRefreshRequests && (
                 <button
@@ -1393,18 +1398,19 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                     }
                   }}
                   title="Làm mới danh sách ngay lập tức"
-                  className="p-1 text-orange-600 hover:text-orange-900 hover:bg-orange-200/60 rounded-md transition-colors"
+                  className="p-1.5 md:p-1 text-orange-600 hover:text-orange-900 hover:bg-orange-200/60 rounded-md transition-colors shrink-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-orange-800' : ''}`} />
                 </button>
               )}
             </div>
-            <span className="bg-orange-100 text-orange-700 px-2.5 py-0.5 rounded text-xs font-bold border border-orange-200">
+            <span className="bg-orange-100 text-orange-700 px-2.5 py-0.5 rounded text-xs font-bold border border-orange-200 tabular-nums shrink-0">
               {pendingList.length}
             </span>
           </div>
 
-          <table className="w-full text-sm">
+          {/* DESKTOP PENDING TABLE */}
+          <table className="hidden md:table w-full text-sm">
             <thead className="bg-white/40 text-slate-600 text-xs font-bold uppercase">
               <tr>
                 <th className="px-6 py-3">Mã Line</th>
@@ -1425,7 +1431,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                   <td className="px-6 py-4">
                     <div className="flex items-center space-x-2">
                       <span>{req.booking}</span>
-                      {(currentUser?.role === 'Admin' || (currentUser?.username || '').trim().toLowerCase().startsWith('cushcm')) && (
+                      {canCopyPending && (
                         <button 
                           onClick={() => {
                               const typeStr = req.type === 'Deposit' ? 'CUOC' : req.type === 'Demurrage' ? 'GH' : 'PAYMENT';
@@ -1443,7 +1449,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                   <td className="px-6 py-4 text-right font-bold text-red-600">
                     <div className="flex items-center justify-end space-x-2">
                         <span>{formatCurrency(req.amount)}</span>
-                        {(currentUser?.role === 'Admin' || (currentUser?.username || '').trim().toLowerCase().startsWith('cushcm')) && (
+                        {canCopyPending && (
                             <button 
                                 onClick={() => copyToClipboard(String(req.amount), `amt-${req.id}`)}
                                 className={`p-1 rounded-full transition-colors ${copiedId === `amt-${req.id}` ? 'text-green-600 bg-green-50' : 'text-slate-400 hover:text-red-500 hover:bg-red-50'}`}
@@ -1525,22 +1531,165 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
             </tbody>
           </table>
 
+          {/* MOBILE PENDING LIST */}
+          <div className="md:hidden divide-y divide-slate-200/80 bg-white/80">
+            {pendingList.length > 0 ? (
+              pendingList.map(req => (
+                <div key={req.id} className="p-3.5 space-y-2.5">
+                  {/* Top Row: Line + Type */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs min-w-0 truncate">{getLineDisplay(req)}</div>
+                    <div className="shrink-0">
+                      {getTypeBadge(req.type, effectiveDemurrageIndexMap.get(req.id) ?? req.orderIndex)}
+                    </div>
+                  </div>
+
+                  {/* Booking + Copy */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-mono font-bold text-slate-900 text-sm break-all">{req.booking}</span>
+                      {canCopyPending && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const typeStr = req.type === 'Deposit' ? 'CUOC' : req.type === 'Demurrage' ? 'GH' : 'PAYMENT';
+                            copyToClipboard(`LONG HOANG ${typeStr} BL ${req.booking} MST 0316113070`, `bk-${req.id}`);
+                          }}
+                          className={`min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg border shrink-0 transition-colors ${
+                            copiedId === `bk-${req.id}`
+                              ? 'text-green-700 bg-green-50 border-green-200'
+                              : 'text-slate-500 bg-slate-50 border-slate-200 active:bg-slate-100'
+                          }`}
+                          title="Copy nội dung chuyển khoản"
+                        >
+                          {copiedId === `bk-${req.id}` ? <CheckCircle className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Amount + Copy & Order Status */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-base font-bold text-red-600 tabular-nums tracking-tight truncate">
+                        {formatCurrency(req.amount)}
+                      </span>
+                      {canCopyPending && (
+                        <button
+                          type="button"
+                          onClick={() => copyToClipboard(String(req.amount), `amt-${req.id}`)}
+                          className={`min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg border shrink-0 transition-colors ${
+                            copiedId === `amt-${req.id}`
+                              ? 'text-green-700 bg-green-50 border-green-200'
+                              : 'text-slate-500 bg-slate-50 border-slate-200 active:bg-slate-100'
+                          }`}
+                          title="Copy số tiền (không dấu)"
+                        >
+                          {copiedId === `amt-${req.id}` ? <CheckCircle className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleOrderCreated(req.id)}
+                      className={`min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all border flex items-center gap-1 shrink-0 whitespace-nowrap ${
+                        req.isOrderCreated
+                          ? 'bg-blue-800 text-white border-blue-900'
+                          : 'bg-green-50 text-green-700 border-green-200'
+                      }`}
+                    >
+                      {req.isOrderCreated ? (
+                        <><FileCheck className="w-3.5 h-3.5 shrink-0" /> Đã tạo lệnh</>
+                      ) : (
+                        <><FileText className="w-3.5 h-3.5 shrink-0" /> Chưa tạo lệnh</>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Invoice File Name */}
+                  {req.invoiceFileName && (
+                    <div className="text-[11px] text-slate-400 font-mono truncate">
+                      {req.invoiceFileName}
+                    </div>
+                  )}
+
+                  {/* Bottom Action Row */}
+                  <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => openFile(req, "invoice")}
+                      className="min-h-[40px] bg-blue-50 text-blue-700 px-2 rounded-xl border border-blue-200/80 text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all whitespace-nowrap"
+                    >
+                      <Eye className="w-3.5 h-3.5 shrink-0" />
+                      <span>HĐ</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEdit(req)}
+                      className="min-h-[40px] bg-slate-50 text-blue-700 px-2 rounded-xl border border-slate-200 text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all whitespace-nowrap"
+                    >
+                      <Pencil className="w-3.5 h-3.5 shrink-0" />
+                      <span>Sửa</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => initiateComplete(req.id)}
+                      className="min-h-[40px] bg-emerald-600 text-white px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all shadow-sm whitespace-nowrap"
+                    >
+                      <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>UNC</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(req.id)}
+                      className="min-h-[40px] bg-red-50 text-red-600 px-2 rounded-xl border border-red-200/80 text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Xóa</span>
+                    </button>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="py-8 px-4 text-center text-xs text-slate-400">
+                Không có yêu cầu nào đang chờ thanh toán
+              </div>
+            )}
+          </div>
+
         </div>
 
         {/* COMPLETED LIST */}
         <div className="glass-panel rounded-2xl overflow-hidden border">
 
-          <div className="bg-emerald-50 px-6 py-4 flex flex-wrap justify-between items-center gap-3">
-            <div className="flex items-center space-x-3 flex-wrap gap-y-2">
-              <h3 className="font-bold uppercase text-emerald-800 flex items-center">
-                <CheckCircle className="w-4 h-4 mr-2 text-emerald-600" /> Danh sách đã thanh toán
+          <div className="bg-emerald-50 px-4 md:px-6 py-3.5 md:py-4 flex flex-col md:flex-row md:flex-wrap md:justify-between md:items-center gap-3">
+            <div className="flex flex-col md:flex-row md:items-center md:space-x-3 gap-1.5 md:gap-y-2 min-w-0">
+              <h3 className="font-bold uppercase text-emerald-800 text-xs sm:text-sm md:text-base flex items-center min-w-0">
+                <CheckCircle className="w-4 h-4 mr-1.5 md:mr-2 text-emerald-600 shrink-0" />
+                <span className="truncate">Danh sách đã thanh toán</span>
               </h3>
-              <div className="flex items-center gap-2">
-                <span className="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full text-xs font-bold border border-emerald-200">
+              {/* Desktop summary badges */}
+              <div className="hidden md:flex items-center gap-2">
+                <span className="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full text-xs font-bold border border-emerald-200 tabular-nums">
                   {completedList.length} / {allCompletedList.length} phiếu
                 </span>
                 {completedTotalAmount > 0 && (
-                  <span className="bg-emerald-600 text-white px-2.5 py-0.5 rounded-full text-xs font-bold shadow-sm">
+                  <span className="bg-emerald-600 text-white px-2.5 py-0.5 rounded-full text-xs font-bold shadow-sm tabular-nums">
+                    Tổng: {formatCurrency(completedTotalAmount)}
+                  </span>
+                )}
+              </div>
+              {/* Mobile unboxed inline summary */}
+              <div className="flex md:hidden items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-emerald-800 tabular-nums">
+                  {completedList.length} / {allCompletedList.length} phiếu
+                </span>
+                {completedTotalAmount > 0 && (
+                  <span className="font-bold text-emerald-700 tabular-nums">
                     Tổng: {formatCurrency(completedTotalAmount)}
                   </span>
                 )}
@@ -1548,79 +1697,86 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
             </div>
 
             {/* DATE FILTER & SEARCH CONTROLS */}
-            <div className="flex items-center gap-2 flex-wrap">
-              {/* Prev Day */}
-              <button
-                type="button"
-                onClick={() => changeCompletedFilterDay(-1)}
-                className="p-1.5 bg-white hover:bg-slate-100 text-slate-600 rounded-lg border border-slate-200 shadow-sm transition-colors"
-                title="Ngày trước"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
+            <div className="w-full md:w-auto flex flex-col md:flex-row md:items-center gap-2 md:flex-wrap">
+              {/* Date Navigation Row */}
+              <div className="flex items-center gap-1.5 w-full md:w-auto">
+                {/* Prev Day */}
+                <button
+                  type="button"
+                  onClick={() => changeCompletedFilterDay(-1)}
+                  className="min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 p-1.5 flex items-center justify-center bg-white hover:bg-slate-100 text-slate-600 rounded-xl md:rounded-lg border border-slate-200 shadow-sm transition-colors shrink-0"
+                  title="Ngày trước"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
 
-              {/* Date Input */}
-              <div className="flex items-center gap-1.5 bg-white border border-slate-300 rounded-xl px-2.5 py-1 shadow-sm">
-                <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <input
-                  type="date"
-                  value={completedFilterDate}
-                  onChange={e => setCompletedFilterDate(e.target.value)}
-                  className="outline-none text-xs font-bold text-slate-700 bg-transparent cursor-pointer"
-                />
+                {/* Date Input */}
+                <div className="flex-1 md:flex-none min-w-0 flex items-center justify-center md:justify-start gap-1.5 bg-white border border-slate-300 rounded-xl px-2.5 h-10 md:h-auto md:py-1 shadow-sm">
+                  <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <input
+                    type="date"
+                    value={completedFilterDate}
+                    onChange={e => setCompletedFilterDate(e.target.value)}
+                    className="outline-none text-xs font-bold text-slate-700 bg-transparent cursor-pointer min-w-0"
+                  />
+                </div>
+
+                {/* Next Day */}
+                <button
+                  type="button"
+                  onClick={() => changeCompletedFilterDay(1)}
+                  className="min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 p-1.5 flex items-center justify-center bg-white hover:bg-slate-100 text-slate-600 rounded-xl md:rounded-lg border border-slate-200 shadow-sm transition-colors shrink-0"
+                  title="Ngày sau"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
               </div>
 
-              {/* Next Day */}
-              <button
-                type="button"
-                onClick={() => changeCompletedFilterDay(1)}
-                className="p-1.5 bg-white hover:bg-slate-100 text-slate-600 rounded-lg border border-slate-200 shadow-sm transition-colors"
-                title="Ngày sau"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
+              {/* Quick Filter + Search Row */}
+              <div className="flex items-center gap-1.5 w-full md:w-auto">
+                {/* Today Button */}
+                <button
+                  type="button"
+                  onClick={() => setCompletedFilterDate(getTodayDateStr())}
+                  className={`h-10 md:h-auto px-3 py-1 rounded-xl text-xs font-bold transition-all border shadow-sm whitespace-nowrap shrink-0 ${
+                    completedFilterDate === getTodayDateStr()
+                      ? "bg-emerald-600 text-white border-emerald-600"
+                      : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  Hôm nay
+                </button>
 
-              {/* Today Button */}
-              <button
-                type="button"
-                onClick={() => setCompletedFilterDate(getTodayDateStr())}
-                className={`px-3 py-1 rounded-xl text-xs font-bold transition-all border shadow-sm ${
-                  completedFilterDate === getTodayDateStr()
-                    ? "bg-emerald-600 text-white border-emerald-600"
-                    : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
-                }`}
-              >
-                Hôm nay
-              </button>
+                {/* All Dates Button */}
+                <button
+                  type="button"
+                  onClick={() => setCompletedFilterDate("")}
+                  className={`h-10 md:h-auto px-3 py-1 rounded-xl text-xs font-bold transition-all border shadow-sm whitespace-nowrap shrink-0 ${
+                    !completedFilterDate
+                      ? "bg-slate-800 text-white border-slate-800"
+                      : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  Tất cả
+                </button>
 
-              {/* All Dates Button */}
-              <button
-                type="button"
-                onClick={() => setCompletedFilterDate("")}
-                className={`px-3 py-1 rounded-xl text-xs font-bold transition-all border shadow-sm ${
-                  !completedFilterDate
-                    ? "bg-slate-800 text-white border-slate-800"
-                    : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
-                }`}
-              >
-                Tất cả
-              </button>
-
-              {/* Search Box */}
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
-                <input
-                  type="text"
-                  value={completedSearchTerm}
-                  onChange={e => setCompletedSearchTerm(e.target.value)}
-                  placeholder="Tìm Booking / Line..."
-                  className="pl-8 pr-3 py-1 bg-white border border-slate-200 rounded-xl text-xs outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 w-36 md:w-44 shadow-sm"
-                />
+                {/* Search Box */}
+                <div className="relative flex-1 md:flex-none min-w-0">
+                  <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={completedSearchTerm}
+                    onChange={e => setCompletedSearchTerm(e.target.value)}
+                    placeholder="Tìm Booking / Line..."
+                    className="pl-8 pr-3 h-10 md:h-auto md:py-1 bg-white border border-slate-200 rounded-xl text-xs outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 w-full md:w-44 shadow-sm"
+                  />
+                </div>
               </div>
             </div>
           </div>
 
-          <table className="w-full text-sm">
+          {/* DESKTOP COMPLETED TABLE */}
+          <table className="hidden md:table w-full text-sm">
             <thead className="bg-white/40 text-slate-600 text-xs font-bold uppercase">
               <tr>
                 <th className="px-6 py-3">Mã Line</th>
@@ -1760,15 +1916,162 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
             </tbody>
           </table>
 
+          {/* MOBILE COMPLETED LIST */}
+          <div className="md:hidden divide-y divide-slate-200/80 bg-white/80">
+            {completedList.length > 0 ? (
+              completedList.map(req => (
+                <div key={req.id} className="p-3.5 space-y-2.5">
+                  {/* Top Row: Line · Date & Type */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0 text-xs">
+                      <span className="truncate">{getLineDisplay(req)}</span>
+                      <span className="text-slate-300 shrink-0">·</span>
+                      <span className="text-slate-500 font-medium tabular-nums whitespace-nowrap shrink-0">
+                        {req.completedAt ? formatDateVN(getPaymentDateStr(req.completedAt)) : '-'}
+                      </span>
+                    </div>
+                    <div className="shrink-0">
+                      {getTypeBadge(req.type, effectiveDemurrageIndexMap.get(req.id) ?? req.orderIndex)}
+                    </div>
+                  </div>
+
+                  {/* Middle Row: Booking & Amount */}
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="font-mono font-bold text-slate-900 text-sm break-all min-w-0">
+                      {req.booking}
+                    </span>
+                    <span className="font-bold text-slate-900 text-sm tabular-nums whitespace-nowrap shrink-0">
+                      {formatCurrency(req.amount)}
+                    </span>
+                  </div>
+
+                  {/* UNC filename caption */}
+                  {req.uncFileName && (
+                    <div className="text-[11px] text-slate-400 font-mono truncate">
+                      {req.uncFileName}
+                    </div>
+                  )}
+
+                  {/* Action Rows: Files + Management Actions */}
+                  <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                    {/* File Actions */}
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openFile(req, "unc")}
+                        className="min-h-[38px] bg-slate-50 text-slate-700 border border-slate-200 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all whitespace-nowrap"
+                      >
+                        <HardDrive className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                        <span>Xem UNC</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openFile(req, "invoice")}
+                        className="min-h-[38px] bg-blue-50 text-blue-700 border border-blue-200/80 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all whitespace-nowrap"
+                      >
+                        <Eye className="w-3.5 h-3.5 shrink-0" />
+                        <span>Hóa đơn</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => downloadUNC(req)}
+                        className="min-h-[38px] bg-purple-50 text-purple-700 border border-purple-200/80 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5 shrink-0" />
+                        <span>Tải UNC</span>
+                      </button>
+                    </div>
+
+                    {/* Management Actions */}
+                    <div className={`grid ${currentUser?.role === 'Admin' ? 'grid-cols-4' : 'grid-cols-2'} gap-1.5`}>
+                      <button
+                        type="button"
+                        onClick={() => initiateComplete(req.id)}
+                        className="min-h-[38px] bg-emerald-50 text-emerald-700 border border-emerald-200/80 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all whitespace-nowrap"
+                        title="Up lại UNC"
+                      >
+                        <Upload className="w-3.5 h-3.5 shrink-0" />
+                        <span>{currentUser?.role === 'Admin' ? 'Up lại' : 'Up lại UNC'}</span>
+                      </button>
+
+                      {currentUser?.role === 'Admin' && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenConvert(req)}
+                          className="min-h-[38px] bg-orange-50 text-orange-700 border border-orange-200/80 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all whitespace-nowrap"
+                          title="Nhập vào Job"
+                        >
+                          <FileInput className="w-3.5 h-3.5 shrink-0" />
+                          <span>Job</span>
+                        </button>
+                      )}
+
+                      {currentUser?.role === 'Admin' && (
+                        <button
+                          type="button"
+                          onClick={() => handleSyncPayment(req)}
+                          className="min-h-[38px] bg-teal-50 text-teal-700 border border-teal-200/80 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all whitespace-nowrap"
+                          title="Đồng bộ vào Booking (Cũ)"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                          <span>Sync</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(req.id)}
+                        className="min-h-[38px] bg-red-50 text-red-600 border border-red-200/80 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all whitespace-nowrap"
+                        title="Xóa"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Xóa</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="px-4 py-10 text-center text-slate-500">
+                <div className="flex flex-col items-center justify-center space-y-2">
+                  <div className="w-11 h-11 bg-slate-100 rounded-full flex items-center justify-center text-slate-400">
+                    <Calendar className="w-5 h-5" />
+                  </div>
+                  <p className="font-semibold text-slate-700 text-sm">
+                    {completedFilterDate 
+                      ? `Không có thanh toán nào trong ngày ${formatDateVN(completedFilterDate)}`
+                      : "Không có dữ liệu thanh toán phù hợp"}
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    {completedSearchTerm 
+                      ? "Hãy thử tìm kiếm với từ khóa khác" 
+                      : "Chọn ngày khác hoặc bấm 'Tất cả' để xem toàn bộ lịch sử thanh toán"}
+                  </p>
+                  {completedFilterDate && (
+                    <button
+                      type="button"
+                      onClick={() => setCompletedFilterDate("")}
+                      className="mt-2 min-h-[40px] text-xs font-bold text-emerald-700 bg-emerald-50 active:bg-emerald-100 border border-emerald-200 px-3.5 py-2 rounded-xl transition-colors"
+                    >
+                      Xem tất cả các ngày ({allCompletedList.length} phiếu)
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
         </div>
 
       </div>
 
       {/* MODAL UPLOAD UNC */}
       {completingId && (
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center z-50">
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center z-50 p-4">
 
-          <div className="bg-white p-6 rounded-2xl shadow-xl w-full max-w-md relative">
+          <div className="bg-white p-5 md:p-6 rounded-2xl shadow-xl w-full max-w-md relative">
 
             {isUploading && (
               <div className="absolute inset-0 bg-white/80 flex items-center justify-center rounded-2xl z-20">
@@ -1777,10 +2080,10 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
             )}
 
             <div className="flex justify-between items-center mb-5">
-              <h3 className="text-lg font-bold">
+              <h3 className="text-base md:text-lg font-bold">
                 {requests.find(r => r.id === completingId)?.status === 'completed' ? 'Up lại file UNC' : 'Hoàn tất thanh toán'}
               </h3>
-              <button onClick={() => setCompletingId(null)}>
+              <button onClick={() => setCompletingId(null)} className="p-1">
                 <X className="w-6 h-6 text-slate-500 hover:text-red-500" />
               </button>
             </div>
@@ -2082,12 +2385,12 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
       {previewFile && createPortal(
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/80 backdrop-blur-sm p-4">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
-            <div className="flex justify-between items-center px-6 py-4 border-b border-slate-100 bg-slate-50/50">
-              <h3 className="font-bold text-slate-800 text-lg flex items-center">
-                <FileText className="w-5 h-5 mr-2 text-indigo-500" />
-                {previewFile.name}
+            <div className="flex justify-between items-center gap-3 px-4 md:px-6 py-3 md:py-4 border-b border-slate-100 bg-slate-50/50">
+              <h3 className="font-bold text-slate-800 text-sm md:text-lg flex items-center min-w-0">
+                <FileText className="w-5 h-5 mr-2 text-indigo-500 shrink-0" />
+                <span className="truncate">{previewFile.name}</span>
               </h3>
-              <button onClick={() => setPreviewFile(null)} className="text-slate-400 hover:text-slate-600 transition-colors">
+              <button onClick={() => setPreviewFile(null)} className="text-slate-400 hover:text-slate-600 transition-colors shrink-0 p-1">
                 <X className="w-6 h-6" />
               </button>
             </div>
@@ -2125,22 +2428,22 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
 
       {/* Edit Request Modal */}
       {editingRequest && createPortal(
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden animate-in zoom-in-95 duration-200">
-            <div className="bg-gradient-to-r from-blue-600 to-indigo-600 px-6 py-4 text-white flex justify-between items-center">
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200">
+            <div className="bg-gradient-to-r from-blue-600 to-indigo-600 px-5 md:px-6 py-3.5 md:py-4 text-white flex justify-between items-center shrink-0">
               <h3 className="font-bold flex items-center gap-2 text-base">
-                <Pencil className="w-5 h-5" /> Sửa yêu cầu thanh toán
+                <Pencil className="w-5 h-5 shrink-0" /> Sửa yêu cầu thanh toán
               </h3>
               <button 
                 type="button" 
                 onClick={() => setEditingRequest(null)} 
-                className="text-white/80 hover:text-white transition-colors"
+                className="text-white/80 hover:text-white transition-colors p-1"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveEdit} className="p-6 space-y-4">
+            <form onSubmit={handleSaveEdit} className="p-4 sm:p-6 space-y-4 overflow-y-auto">
               {/* Type selection */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">Loại chi</label>
@@ -2255,23 +2558,23 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                     }
                   }}
                 />
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => editFileInputRef.current?.click()}
-                    className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5"
+                    className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 shrink-0"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     {editInvoiceFile ? "Đổi file khác" : "Thay thế file"}
                   </button>
-                  <span className="text-xs text-slate-500 truncate flex-1 font-mono">
+                  <span className="text-xs text-slate-500 truncate flex-1 min-w-[120px] font-mono">
                     {editInvoiceFile ? editInvoiceFile.name : (editingRequest.invoiceFileName || 'Chưa có file')}
                   </span>
                   {editingRequest.invoiceFileName && !editInvoiceFile && (
                     <button
                       type="button"
                       onClick={() => openFile(editingRequest, "invoice")}
-                      className="px-2.5 py-1.5 bg-blue-50 text-blue-600 hover:bg-blue-100 rounded-lg text-xs font-bold transition-colors"
+                      className="px-2.5 py-1.5 bg-blue-50 text-blue-600 hover:bg-blue-100 rounded-lg text-xs font-bold transition-colors shrink-0"
                     >
                       Xem file cũ
                     </button>
