@@ -129,6 +129,18 @@ export const JobEntry: React.FC<JobEntryProps> = ({
   const [filterBooking, setFilterBooking] = useState("");
   const [filterDeposit, setFilterDeposit] = useState("");
   const [filterBank, setFilterBank] = useState("");
+  const [showMobileFilters, setShowMobileFilters] = useState(false);
+
+  const activeFilterCount = [
+    filterJobCode,
+    filterInvoice,
+    filterMonth,
+    filterYear,
+    filterCustomer,
+    filterBooking,
+    filterDeposit,
+    filterBank,
+  ].filter((v) => String(v || "").trim() !== "").length;
 
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
@@ -795,23 +807,45 @@ export const JobEntry: React.FC<JobEntryProps> = ({
       />
 
       {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Quản lý Job</h1>
-          <p className="text-sm text-gray-500 mt-1">
+      <div className="flex flex-row justify-between items-center gap-2 mb-4 md:mb-6">
+        <div className="min-w-0">
+          <h1 className="text-xl md:text-2xl font-bold text-gray-900 truncate">
+            Quản lý Job
+          </h1>
+          <p className="hidden md:block text-sm text-gray-500 mt-1">
             Danh sách tất cả các lô hàng và trạng thái
           </p>
         </div>
-        <div className="flex space-x-2 mt-4 md:mt-0">
+        <div className="flex items-center space-x-2 shrink-0">
+          {/* Mobile Filter Toggle Icon */}
+          <button
+            type="button"
+            onClick={() => setShowMobileFilters((prev) => !prev)}
+            title="Bộ lọc"
+            aria-label="Mở bộ lọc"
+            className={`relative md:hidden p-2 rounded-md border text-sm font-medium flex items-center justify-center shadow-sm transition-colors ${
+              showMobileFilters || activeFilterCount > 0
+                ? "bg-blue-50 border-blue-300 text-blue-700"
+                : "bg-white border-gray-300 text-gray-700 hover:bg-gray-50"
+            }`}
+          >
+            <Filter className="w-4 h-4" />
+            {activeFilterCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center">
+                {activeFilterCount}
+              </span>
+            )}
+          </button>
+
           <button
             onClick={handleImportClick}
-            className="px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-md text-sm font-medium hover:bg-gray-50 flex items-center shadow-sm"
+            className="hidden md:flex px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-md text-sm font-medium hover:bg-gray-50 items-center shadow-sm"
           >
             <Upload className="w-4 h-4 mr-2" /> Import Excel
           </button>
           <button
             onClick={handleExportExcel}
-            className="px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-md text-sm font-medium hover:bg-gray-50 flex items-center shadow-sm font-semibold text-gray-700 hover:text-green-600"
+            className="hidden md:flex px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-md text-sm font-medium hover:bg-gray-50 items-center shadow-sm font-semibold text-gray-700 hover:text-green-600"
           >
             <FileSpreadsheet className="w-4 h-4 mr-2 text-green-600" /> Xuất
             Excel
@@ -820,7 +854,7 @@ export const JobEntry: React.FC<JobEntryProps> = ({
             onClick={handleSyncToGoogleSheets}
             disabled={isSyncing}
             title="Cập nhật dữ liệu lên Google Sheets"
-            className={`px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-md hover:bg-gray-50 flex items-center shadow-sm transition-all hover:text-green-600 ${
+            className={`px-2.5 md:px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-md hover:bg-gray-50 flex items-center shadow-sm transition-all hover:text-green-600 ${
               isSyncing ? "animate-pulse opacity-75" : ""
             }`}
           >
@@ -832,22 +866,39 @@ export const JobEntry: React.FC<JobEntryProps> = ({
           </button>
           <button
             onClick={handleExportCongTrinh}
-            className="px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-md text-sm font-medium hover:bg-gray-50 flex items-center shadow-sm font-semibold text-gray-700 hover:text-blue-600"
+            className="hidden md:flex px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-md text-sm font-medium hover:bg-gray-50 items-center shadow-sm font-semibold text-gray-700 hover:text-blue-600"
           >
             <FileSpreadsheet className="w-4 h-4 mr-2 text-blue-600" /> Xuất công
             trình
           </button>
           <button
             onClick={handleAddNew}
-            className="px-4 py-2 bg-blue-900 text-white rounded-md text-sm font-medium hover:bg-blue-800 flex items-center shadow-sm font-semibold"
+            className="px-3 md:px-4 py-2 bg-blue-900 text-white rounded-md text-sm font-medium hover:bg-blue-800 flex items-center shadow-sm font-semibold"
           >
-            <Plus className="w-4 h-4 mr-2" /> Thêm Job
+            <Plus className="w-4 h-4 mr-1.5 md:mr-2" /> Thêm Job
           </button>
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm mb-6">
+      {/* Filter Bar (Collapsed behind icon on mobile, always visible on desktop) */}
+      <div
+        className={`${
+          showMobileFilters ? "block" : "hidden"
+        } md:block bg-white p-4 md:p-5 rounded-lg border border-gray-200 shadow-sm mb-4 md:mb-6`}
+      >
+        <div className="flex items-center justify-between mb-3 md:hidden">
+          <span className="text-xs font-bold uppercase tracking-wide text-gray-600 flex items-center gap-1.5">
+            <Filter className="w-3.5 h-3.5 text-blue-700" /> Bộ lọc Job
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowMobileFilters(false)}
+            className="p-1 rounded text-gray-400 hover:text-gray-600 hover:bg-gray-100"
+            aria-label="Đóng bộ lọc"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-4 xl:grid-cols-8 gap-3">
           <div>
             <label className="block text-xs font-semibold text-gray-500 mb-1">
@@ -992,34 +1043,34 @@ export const JobEntry: React.FC<JobEntryProps> = ({
         <table className="w-full text-sm text-left">
           <thead className="bg-gray-50 border-b border-gray-200">
             <tr>
-              <th className="px-6 py-3 font-semibold text-gray-700 uppercase text-xs">
+              <th className="px-3 md:px-6 py-3 font-semibold text-gray-700 uppercase text-xs whitespace-nowrap">
                 Tháng/Năm
               </th>
-              <th className="px-6 py-3 font-semibold text-gray-700 uppercase text-xs">
+              <th className="px-3 md:px-6 py-3 font-semibold text-gray-700 uppercase text-xs">
                 Job Code
               </th>
-              <th className="px-6 py-3 font-semibold text-gray-700 uppercase text-xs">
+              <th className="hidden md:table-cell px-6 py-3 font-semibold text-gray-700 uppercase text-xs">
                 Customer
               </th>
-              <th className="px-6 py-3 font-semibold text-gray-700 uppercase text-xs">
+              <th className="hidden md:table-cell px-6 py-3 font-semibold text-gray-700 uppercase text-xs">
                 Booking
               </th>
-              <th className="px-6 py-3 font-semibold text-gray-700 uppercase text-xs">
+              <th className="hidden md:table-cell px-6 py-3 font-semibold text-gray-700 uppercase text-xs">
                 Deposit
               </th>
-              <th className="px-6 py-3 font-semibold text-gray-700 uppercase text-xs text-right">
+              <th className="hidden md:table-cell px-6 py-3 font-semibold text-gray-700 uppercase text-xs text-right">
                 Cost
               </th>
-              <th className="px-6 py-3 font-semibold text-gray-700 uppercase text-xs text-right">
+              <th className="hidden md:table-cell px-6 py-3 font-semibold text-gray-700 uppercase text-xs text-right">
                 Sell
               </th>
-              <th className="px-6 py-3 font-semibold text-gray-700 uppercase text-xs text-right">
+              <th className="hidden md:table-cell px-6 py-3 font-semibold text-gray-700 uppercase text-xs text-right">
                 Profit
               </th>
-              <th className="px-6 py-3 font-semibold text-gray-700 uppercase text-xs text-center">
+              <th className="hidden md:table-cell px-6 py-3 font-semibold text-gray-700 uppercase text-xs text-center">
                 Cont
               </th>
-              <th className="px-6 py-3 font-semibold text-gray-700 uppercase text-xs text-center w-16"></th>
+              <th className="px-2 md:px-6 py-3 font-semibold text-gray-700 uppercase text-xs text-center w-12 md:w-16"></th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -1058,12 +1109,12 @@ export const JobEntry: React.FC<JobEntryProps> = ({
                     className={`cursor-pointer group transition-colors ${selectedRowId === job.id ? "bg-yellow-50 hover:bg-yellow-100" : "hover:bg-blue-50/30"}`}
                     onClick={(e) => handleRowClick(job, e)}
                   >
-                    <td className="px-6 py-3 text-gray-600">
+                    <td className="px-3 md:px-6 py-3 text-gray-600 whitespace-nowrap">
                       T{job.month}/{job.year}
                     </td>
-                    <td className="px-6 py-3 font-semibold text-blue-700">
-                      <div className="flex items-center gap-2">
-                        {job.jobCode}
+                    <td className="px-3 md:px-6 py-3 font-semibold text-blue-700">
+                      <div className="flex items-center gap-1.5 md:gap-2">
+                        <span className="break-all md:break-normal">{job.jobCode}</span>
                         {paymentStatus.hasMismatch && (
                           <button
                             type="button"
@@ -1072,7 +1123,7 @@ export const JobEntry: React.FC<JobEntryProps> = ({
                               setMismatchModalJobId(job.id);
                             }}
                             title="Cảnh báo thanh toán (Lệch tiền) - Nhấn để xem nguyên nhân"
-                            className="text-orange-500 hover:text-orange-600 transition-colors cursor-pointer"
+                            className="text-orange-500 hover:text-orange-600 transition-colors cursor-pointer shrink-0"
                           >
                             <AlertCircle className="w-4 h-4" />
                           </button>
@@ -1080,7 +1131,7 @@ export const JobEntry: React.FC<JobEntryProps> = ({
                         {hasMissingInvoice && (
                           <div
                             title="Thiếu số hóa đơn (Local Charge / Gia hạn)"
-                            className="text-yellow-500"
+                            className="text-yellow-500 shrink-0"
                           >
                             <AlertCircle className="w-4 h-4" />
                           </div>
@@ -1092,7 +1143,7 @@ export const JobEntry: React.FC<JobEntryProps> = ({
                         </div>
                       )}
                     </td>
-                    <td className="px-6 py-3 text-gray-700">
+                    <td className="hidden md:table-cell px-6 py-3 text-gray-700">
                       <div>{job.customerName}</div>
                       {job.hbl && (
                         <div className="text-[10px] text-orange-600 font-medium bg-orange-50 inline-block px-1 rounded border border-orange-100 mt-0.5">
@@ -1100,8 +1151,8 @@ export const JobEntry: React.FC<JobEntryProps> = ({
                         </div>
                       )}
                     </td>
-                    <td className="px-6 py-3 text-gray-500">{job.booking}</td>
-                    <td className="px-6 py-3">
+                    <td className="hidden md:table-cell px-6 py-3 text-gray-500">{job.booking}</td>
+                    <td className="hidden md:table-cell px-6 py-3">
                       <div className="flex flex-col gap-1">
                         <span className="text-gray-500 text-xs font-semibold">
                           {job.line}
@@ -1117,10 +1168,10 @@ export const JobEntry: React.FC<JobEntryProps> = ({
                         ) : null}
                       </div>
                     </td>
-                    <td className="px-6 py-3 text-right text-gray-600">
+                    <td className="hidden md:table-cell px-6 py-3 text-right text-gray-600">
                       {formatCurrency(job.cost)}
                     </td>
-                    <td className="px-6 py-3 text-right text-gray-600">
+                    <td className="hidden md:table-cell px-6 py-3 text-right text-gray-600">
                       <div>{formatCurrency(job.sell)}</div>
                       {job.bank && job.bank.trim() && job.bank !== "--" && (
                         <div className="text-[10px] text-blue-600 font-medium">
@@ -1129,11 +1180,11 @@ export const JobEntry: React.FC<JobEntryProps> = ({
                       )}
                     </td>
                     <td
-                      className={`px-6 py-3 text-right font-bold ${job.profit >= 0 ? "text-green-600" : "text-red-500"}`}
+                      className={`hidden md:table-cell px-6 py-3 text-right font-bold ${job.profit >= 0 ? "text-green-600" : "text-red-500"}`}
                     >
                       {formatCurrency(job.profit)}
                     </td>
-                    <td className="px-6 py-3 text-center">
+                    <td className="hidden md:table-cell px-6 py-3 text-center">
                       <div className="flex flex-col gap-1 items-center">
                         {job.cont20 > 0 && (
                           <span className="px-1.5 py-0.5 bg-blue-100 text-blue-800 text-[10px] font-bold rounded">
@@ -1147,7 +1198,7 @@ export const JobEntry: React.FC<JobEntryProps> = ({
                         )}
                       </div>
                     </td>
-                    <td className="px-6 py-3 text-center action-menu-container relative">
+                    <td className="px-2 md:px-6 py-3 text-center action-menu-container relative">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1155,13 +1206,13 @@ export const JobEntry: React.FC<JobEntryProps> = ({
                             activeMenuId === job.id ? null : job.id,
                           );
                         }}
-                        className="p-1 rounded-full hover:bg-gray-100 text-gray-400 hover:text-gray-600"
+                        className="p-1.5 md:p-1 rounded-full hover:bg-gray-100 text-gray-400 hover:text-gray-600"
                       >
                         <MoreVertical className="w-4 h-4" />
                       </button>
 
-                      {/* Row Hover Actions (Inline) */}
-                      <div className="absolute right-12 top-1/2 -translate-y-1/2 flex items-center space-x-1 opacity-0 group-hover:opacity-100 transition-opacity bg-white/80 backdrop-blur-[1px] p-1 rounded shadow-sm border border-gray-100">
+                      {/* Row Hover Actions (Inline - Desktop only) */}
+                      <div className="hidden md:flex absolute right-12 top-1/2 -translate-y-1/2 items-center space-x-1 opacity-0 group-hover:opacity-100 transition-opacity bg-white/80 backdrop-blur-[1px] p-1 rounded shadow-sm border border-gray-100">
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1272,9 +1323,9 @@ export const JobEntry: React.FC<JobEntryProps> = ({
               </tr>
             )}
           </tbody>
-          {/* Footer Totals */}
+          {/* Footer Totals (Desktop only since financial columns are hidden on mobile) */}
           {filteredJobs.length > 0 && (
-            <tfoot className="bg-gray-50 border-t border-gray-300 font-bold text-gray-800 text-xs uppercase">
+            <tfoot className="hidden md:table-footer-group bg-gray-50 border-t border-gray-300 font-bold text-gray-800 text-xs uppercase">
               <tr>
                 <td colSpan={5} className="px-6 py-4 text-right">
                   Tổng cộng (Tất cả kết quả lọc):
@@ -1304,7 +1355,7 @@ export const JobEntry: React.FC<JobEntryProps> = ({
 
         {/* Pagination Controls */}
         {totalPages > 1 && (
-          <div className="px-6 py-3 border-t border-gray-200 bg-white flex justify-between items-center text-sm text-gray-600">
+          <div className="px-3 md:px-6 py-3 border-t border-gray-200 bg-white flex flex-col sm:flex-row gap-2 sm:gap-0 justify-between items-center text-xs md:text-sm text-gray-600">
             <div>
               Trang {currentPage} / {totalPages} (Tổng {filteredJobs.length}{" "}
               jobs)
