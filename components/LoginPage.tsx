@@ -27,30 +27,30 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, error }) => {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 relative overflow-hidden">
+    <div className="min-h-[100dvh] w-full flex items-center justify-center p-4 py-6 relative overflow-y-auto overflow-x-hidden">
       {/* Background is handled by index.html's .mesh-bg, we just need to be transparent */}
       
-      <div className="glass-panel w-full max-w-md rounded-3xl shadow-2xl overflow-hidden z-10 animate-in zoom-in-95 duration-500 border border-white/40">
+      <div className="glass-panel w-full max-w-md rounded-3xl shadow-2xl overflow-hidden z-10 border border-white/40 my-auto">
         
         {/* Header */}
-        <div className="bg-gradient-to-br from-blue-900/90 to-slate-900/90 p-10 text-center relative backdrop-blur-md">
+        <div className="bg-gradient-to-br from-blue-900/90 to-slate-900/90 p-6 sm:p-10 text-center relative backdrop-blur-md">
            <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] opacity-10"></div>
            <div className="relative z-10">
-             <div className="mx-auto w-20 h-20 bg-white/10 rounded-2xl flex items-center justify-center backdrop-blur-md mb-6 border border-white/20 shadow-[0_0_15px_rgba(255,255,255,0.2)]">
-                <Ship className="w-10 h-10 text-teal-300" />
+             <div className="mx-auto w-16 h-16 sm:w-20 sm:h-20 bg-white/10 rounded-2xl flex items-center justify-center backdrop-blur-md mb-4 sm:mb-6 border border-white/20 shadow-[0_0_15px_rgba(255,255,255,0.2)]">
+                <Ship className="w-8 h-8 sm:w-10 sm:h-10 text-teal-300" />
              </div>
-             <h1 className="text-2xl font-black text-white tracking-widest uppercase drop-shadow-md">Kimberry</h1>
-             <p className="text-teal-200 text-xs mt-1 uppercase tracking-[0.3em] font-semibold flex items-center justify-center gap-2">
+             <h1 className="text-xl sm:text-2xl font-black text-white tracking-widest uppercase drop-shadow-md">Kimberry</h1>
+             <p className="text-teal-200 text-[11px] sm:text-xs mt-1 uppercase tracking-[0.25em] sm:tracking-[0.3em] font-semibold flex items-center justify-center gap-2">
                Merchant Line
              </p>
            </div>
         </div>
 
         {/* Form */}
-        <div className="p-8 pt-10 bg-white/40 backdrop-blur-xl">
-           <form onSubmit={handleSubmit} className="space-y-6">
+        <div className="p-5 sm:p-8 sm:pt-10 bg-white/60 sm:bg-white/40 backdrop-blur-xl">
+           <form onSubmit={handleSubmit} className="space-y-4 sm:space-y-6">
               
-              <div className="space-y-2">
+              <div className="space-y-1.5 sm:space-y-2">
                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider ml-1">Tài khoản</label>
                  <div className="relative group">
                     <div className="absolute left-0 top-0 h-full w-12 flex items-center justify-center text-slate-500 group-focus-within:text-blue-600 transition-colors">
@@ -60,14 +60,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, error }) => {
                       type="text" 
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
-                      className="glass-input w-full pl-12 pr-4 py-3.5 rounded-xl text-sm focus:ring-2 focus:ring-blue-500/50 transition-all font-semibold text-slate-800 placeholder-slate-400/70"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      className="glass-input w-full pl-12 pr-4 py-3.5 rounded-xl text-base sm:text-sm focus:ring-2 focus:ring-blue-500/50 transition-all font-semibold text-slate-800 placeholder-slate-400/70"
                       placeholder="Nhập tên đăng nhập..."
-                      autoFocus
                     />
                  </div>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-1.5 sm:space-y-2">
                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider ml-1">Mật khẩu</label>
                  <div className="relative group">
                     <div className="absolute left-0 top-0 h-full w-12 flex items-center justify-center text-slate-500 group-focus-within:text-blue-600 transition-colors">
@@ -77,13 +79,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, error }) => {
                       type={showPass ? "text" : "password"} 
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      className="glass-input w-full pl-12 pr-12 py-3.5 rounded-xl text-sm focus:ring-2 focus:ring-blue-500/50 transition-all font-semibold text-slate-800 placeholder-slate-400/70"
+                      autoComplete="current-password"
+                      className="glass-input w-full pl-12 pr-12 py-3.5 rounded-xl text-base sm:text-sm focus:ring-2 focus:ring-blue-500/50 transition-all font-semibold text-slate-800 placeholder-slate-400/70"
                       placeholder="Nhập mật khẩu..."
                     />
                     <button 
                       type="button"
                       onClick={() => setShowPass(!showPass)}
                       className="absolute right-0 top-0 h-full w-12 flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer transition-colors"
+                      aria-label={showPass ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
                     >
                        {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -92,7 +96,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, error }) => {
 
               {/* Remember Me Checkbox */}
               <div className="flex items-center ml-1">
-                <label className="flex items-center space-x-2 cursor-pointer group">
+                <label className="flex items-center space-x-2 cursor-pointer group min-h-[40px]">
                   <div className="relative">
                     <input 
                       type="checkbox" 
@@ -111,7 +115,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, error }) => {
               </div>
 
               {error && (
-                <div className="bg-red-50/80 backdrop-blur-sm border border-red-100 text-red-600 text-sm p-4 rounded-xl flex items-start gap-3 animate-in fade-in slide-in-from-top-2 shadow-sm">
+                <div className="bg-red-50/80 backdrop-blur-sm border border-red-100 text-red-600 text-sm p-3.5 sm:p-4 rounded-xl flex items-start gap-3 shadow-sm">
                    <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
                    <span className="font-medium leading-tight">{error}</span>
                 </div>
@@ -120,7 +124,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, error }) => {
               <button 
                 type="submit" 
                 disabled={isLoading}
-                className="w-full bg-gradient-to-r from-blue-900 to-slate-900 hover:from-blue-800 hover:to-slate-800 text-white font-bold py-4 rounded-xl shadow-lg hover:shadow-blue-900/30 transform hover:-translate-y-0.5 transition-all flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed mt-2"
+                className="w-full bg-gradient-to-r from-blue-900 to-slate-900 hover:from-blue-800 hover:to-slate-800 text-white font-bold py-3.5 sm:py-4 rounded-xl shadow-lg hover:shadow-blue-900/30 transform hover:-translate-y-0.5 transition-all flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed mt-2"
               >
                 {isLoading ? (
                    <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
@@ -132,7 +136,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, error }) => {
               </button>
            </form>
 
-           <div className="mt-8 text-center">
+           <div className="mt-6 sm:mt-8 text-center">
               <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/20 border border-white/20 backdrop-blur-sm">
                  <ShieldCheck className="w-3 h-3 text-teal-600" />
                  <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Bảo mật đa lớp</p>

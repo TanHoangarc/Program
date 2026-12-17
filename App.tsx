@@ -1,28 +1,7 @@
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
-import { JobEntry } from './pages/JobEntry';
-import { Reports } from './pages/Reports';
-import { BookingList } from './pages/BookingList';
-import { DemurrageList } from './pages/DemurrageList';
-import { AmisExport } from './pages/AmisExport';
-import * as XLSX from 'xlsx';
-import { DataManagement } from './pages/DataManagement';
-import { SystemPage } from './pages/SystemPage';
-import { LookupPage } from './pages/LookupPage'; 
-import { PaymentPage } from './pages/PaymentPage'; 
-import { CVHCPage } from './pages/CVHCPage';
-import { AutoDebitNote } from './pages/AutoDebitNote';
-import { SalaryPage } from './pages/SalaryPage';
-import { InvestmentPage } from './pages/InvestmentPage';
-import { SettlementPage } from './pages/SettlementPage';
-import { ToolAI } from './pages/ToolAI'; 
-import { NFCPage } from './pages/NFCPage'; 
-import { BankPage } from './pages/BankPage';
-import { YearlyProfitPage } from './pages/YearlyProfitPage';
-import { DebtManagement } from './pages/DebtManagement';
-import { ApiKeysPage } from './pages/ApiKeysPage';
 import { LoginPage } from './components/LoginPage';
 import { ExportModal } from './components/ExportModal';
 import SyncBookingModal from './components/SyncBookingModal';
@@ -35,6 +14,51 @@ import { removeUserHeartbeat, registerUserHeartbeat, setUserAvatar, getUserAvata
 
 import { JobData, Customer, ShippingLine, UserAccount, PaymentRequest, SalaryRecord, InvestmentRecord, SettlementRecord, WebNfcProfile, YearlyConfig, INITIAL_JOB, HeaderMessage, HeaderNotification } from './types';
 import { MOCK_DATA, MOCK_CUSTOMERS, MOCK_SHIPPING_LINES, BASE_URL_PREFIX } from './constants';
+
+// Lazy-load heavy post-login pages so LoginPage renders immediately on mobile without parsing 8MB+ of PDF/Excel libs
+const JobEntry = lazy(() => import('./pages/JobEntry').then(m => ({ default: m.JobEntry })));
+const Reports = lazy(() => import('./pages/Reports').then(m => ({ default: m.Reports })));
+const BookingList = lazy(() => import('./pages/BookingList').then(m => ({ default: m.BookingList })));
+const DemurrageList = lazy(() => import('./pages/DemurrageList').then(m => ({ default: m.DemurrageList })));
+const AmisExport = lazy(() => import('./pages/AmisExport').then(m => ({ default: m.AmisExport })));
+const DataManagement = lazy(() => import('./pages/DataManagement').then(m => ({ default: m.DataManagement })));
+const SystemPage = lazy(() => import('./pages/SystemPage').then(m => ({ default: m.SystemPage })));
+const LookupPage = lazy(() => import('./pages/LookupPage').then(m => ({ default: m.LookupPage })));
+const PaymentPage = lazy(() => import('./pages/PaymentPage').then(m => ({ default: m.PaymentPage })));
+const CVHCPage = lazy(() => import('./pages/CVHCPage').then(m => ({ default: m.CVHCPage })));
+const AutoDebitNote = lazy(() => import('./pages/AutoDebitNote').then(m => ({ default: m.AutoDebitNote })));
+const SalaryPage = lazy(() => import('./pages/SalaryPage').then(m => ({ default: m.SalaryPage })));
+const InvestmentPage = lazy(() => import('./pages/InvestmentPage').then(m => ({ default: m.InvestmentPage })));
+const SettlementPage = lazy(() => import('./pages/SettlementPage').then(m => ({ default: m.SettlementPage })));
+const ToolAI = lazy(() => import('./pages/ToolAI').then(m => ({ default: m.ToolAI })));
+const NFCPage = lazy(() => import('./pages/NFCPage').then(m => ({ default: m.NFCPage })));
+const BankPage = lazy(() => import('./pages/BankPage').then(m => ({ default: m.BankPage })));
+const YearlyProfitPage = lazy(() => import('./pages/YearlyProfitPage').then(m => ({ default: m.YearlyProfitPage })));
+const DebtManagement = lazy(() => import('./pages/DebtManagement').then(m => ({ default: m.DebtManagement })));
+const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage').then(m => ({ default: m.ApiKeysPage })));
+
+// Safe storage helpers to prevent iOS Safari QuotaExceededError / Private Mode SecurityError crashes
+const safeStorageSet = (key: string, value: string, useSession = false) => {
+  try {
+    (useSession ? sessionStorage : localStorage).setItem(key, value);
+  } catch (err) {
+    console.warn(`Storage write skipped for "${key}":`, err);
+  }
+};
+
+const safeStorageGet = (key: string, useSession = false): string | null => {
+  try {
+    return (useSession ? sessionStorage : localStorage).getItem(key);
+  } catch {
+    return null;
+  }
+};
+
+const safeStorageRemove = (key: string, useSession = false) => {
+  try {
+    (useSession ? sessionStorage : localStorage).removeItem(key);
+  } catch {}
+};
 
 // --- SECURITY CONFIGURATION ---
 const DEFAULT_USERS: UserAccount[] = [
@@ -297,31 +321,31 @@ const App: React.FC = () => {
 
   // Persist tracking states
   useEffect(() => {
-      localStorage.setItem('kb_deleted_reqs', JSON.stringify(Array.from(localDeletedIds)));
+      safeStorageSet('kb_deleted_reqs', JSON.stringify(Array.from(localDeletedIds)));
   }, [localDeletedIds]);
 
   useEffect(() => {
-      localStorage.setItem('kb_deleted_job_ids', JSON.stringify(Array.from(deletedJobIds)));
+      safeStorageSet('kb_deleted_job_ids', JSON.stringify(Array.from(deletedJobIds)));
   }, [deletedJobIds]);
 
   useEffect(() => {
-      localStorage.setItem('kb_deleted_payment_ids', JSON.stringify(Array.from(deletedPaymentIds)));
+      safeStorageSet('kb_deleted_payment_ids', JSON.stringify(Array.from(deletedPaymentIds)));
   }, [deletedPaymentIds]);
 
   useEffect(() => {
-      localStorage.setItem('kb_deleted_custom_receipts', JSON.stringify(Array.from(deletedCustomReceiptIds).map(String)));
+      safeStorageSet('kb_deleted_custom_receipts', JSON.stringify(Array.from(deletedCustomReceiptIds).map(String)));
   }, [deletedCustomReceiptIds]);
 
   useEffect(() => {
-      localStorage.setItem('kb_modified_job_ids', JSON.stringify(Array.from(modifiedJobIds)));
+      safeStorageSet('kb_modified_job_ids', JSON.stringify(Array.from(modifiedJobIds)));
   }, [modifiedJobIds]);
 
   useEffect(() => {
-      localStorage.setItem('kb_modified_payment_ids', JSON.stringify(Array.from(modifiedPaymentIds)));
+      safeStorageSet('kb_modified_payment_ids', JSON.stringify(Array.from(modifiedPaymentIds)));
   }, [modifiedPaymentIds]);
 
   useEffect(() => {
-      localStorage.setItem('kb_locked_ids', JSON.stringify(Array.from(lockedIds)));
+      safeStorageSet('kb_locked_ids', JSON.stringify(Array.from(lockedIds)));
   }, [lockedIds]);
 
   // Helper: Sanitize Data (CORRECTED TO REMOVE DUPLICATES)
@@ -395,15 +419,15 @@ const App: React.FC = () => {
   const BACKEND_URL = "https://api.kimberry.id.vn";
 
   useEffect(() => {
-    localStorage.setItem('kb_header_messages', JSON.stringify(headerMessages));
+    safeStorageSet('kb_header_messages', JSON.stringify(headerMessages));
   }, [headerMessages]);
 
   useEffect(() => {
-    localStorage.setItem('kb_header_notifications', JSON.stringify(headerNotifications));
+    safeStorageSet('kb_header_notifications', JSON.stringify(headerNotifications));
   }, [headerNotifications]);
 
   useEffect(() => {
-    localStorage.setItem('kb_header_updates', JSON.stringify(headerUpdates));
+    safeStorageSet('kb_header_updates', JSON.stringify(headerUpdates));
   }, [headerUpdates]);
 
   const lastSavedHeaderData = useRef<string>("");
@@ -684,18 +708,33 @@ const App: React.FC = () => {
 
   // --- MAIN DATA STATE ---
   const [jobs, setJobs] = useState<JobData[]>(() => {
-    const saved = localStorage.getItem('logistics_jobs_v2');
-    return saved ? sanitizeData(JSON.parse(saved)) : sanitizeData(MOCK_DATA);
+    try {
+      const saved = safeStorageGet('logistics_jobs_v2');
+      const parsed = saved ? JSON.parse(saved) : null;
+      return Array.isArray(parsed) ? sanitizeData(parsed) : sanitizeData(MOCK_DATA);
+    } catch {
+      return sanitizeData(MOCK_DATA);
+    }
   });
 
   const [customers, setCustomers] = useState<Customer[]>(() => {
-    const saved = localStorage.getItem('logistics_customers_v1');
-    return saved ? JSON.parse(saved) : MOCK_CUSTOMERS;
+    try {
+      const saved = safeStorageGet('logistics_customers_v1');
+      const parsed = saved ? JSON.parse(saved) : null;
+      return Array.isArray(parsed) ? parsed : MOCK_CUSTOMERS;
+    } catch {
+      return MOCK_CUSTOMERS;
+    }
   });
 
   const [lines, setLines] = useState<ShippingLine[]>(() => {
-    const saved = localStorage.getItem('logistics_lines_v1');
-    return saved ? JSON.parse(saved) : MOCK_SHIPPING_LINES;
+    try {
+      const saved = safeStorageGet('logistics_lines_v1');
+      const parsed = saved ? JSON.parse(saved) : null;
+      return Array.isArray(parsed) ? parsed : MOCK_SHIPPING_LINES;
+    } catch {
+      return MOCK_SHIPPING_LINES;
+    }
   });
 
   const [paymentRequests, setPaymentRequests] = useState<PaymentRequest[]>(() => {
@@ -767,20 +806,24 @@ const App: React.FC = () => {
   const [hasShownPopup, setHasShownPopup] = useState<boolean>(false);
 
   const [users, setUsers] = useState<UserAccount[]>(() => {
-    const saved = localStorage.getItem('logistics_users_v1');
-    if (saved) {
-        const localUsers = JSON.parse(saved);
-        const updatedUsers = [...localUsers];
-        DEFAULT_USERS.forEach(defUser => {
-            const existing = updatedUsers.find(u => u.username === defUser.username);
-            if (!existing) {
-                updatedUsers.push(defUser);
-            } else {
-                existing.role = defUser.role; // force role sync
-            }
-        });
-        return updatedUsers;
-    }
+    try {
+      const saved = safeStorageGet('logistics_users_v1');
+      if (saved) {
+          const localUsers = JSON.parse(saved);
+          if (Array.isArray(localUsers)) {
+            const updatedUsers = [...localUsers];
+            DEFAULT_USERS.forEach(defUser => {
+                const existing = updatedUsers.find(u => u.username === defUser.username);
+                if (!existing) {
+                    updatedUsers.push(defUser);
+                } else {
+                    existing.role = defUser.role; // force role sync
+                }
+            });
+            return updatedUsers;
+          }
+      }
+    } catch {}
     return DEFAULT_USERS;
   });
 
@@ -1466,35 +1509,49 @@ const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const savedUserStr = localStorage.getItem('kb_user') || sessionStorage.getItem('kb_user');
-    if (savedUserStr) {
-      let user = JSON.parse(savedUserStr);
-      const defaultUser = DEFAULT_USERS.find(u => u.username === user.username);
-      if (defaultUser) {
-          user.role = defaultUser.role; // sync role
+    try {
+      const savedUserStr = safeStorageGet('kb_user') || safeStorageGet('kb_user', true);
+      if (savedUserStr) {
+        const user = JSON.parse(savedUserStr);
+        if (user && typeof user === 'object' && user.username) {
+          const defaultUser = DEFAULT_USERS.find(u => u.username === user.username);
+          if (defaultUser) {
+              user.role = defaultUser.role; // sync role
+          }
+          setIsAuthenticated(true);
+          setCurrentUser(user);
+          
+          if (user.role === 'Docs') {
+              setCurrentPage('payment');
+          } else if (user.role === 'Cus') {
+              setCurrentPage('lookup');
+          }
+        }
       }
-      setIsAuthenticated(true);
-      setCurrentUser(user);
-      
-      if (user.role === 'Docs') {
-          setCurrentPage('payment');
-      } else if (user.role === 'Cus') {
-          setCurrentPage('lookup');
-      }
+    } catch {
+      safeStorageRemove('kb_user');
+      safeStorageRemove('kb_user', true);
     }
   }, []);
 
   useEffect(() => {
     if (!isAuthenticated || !currentUser) return;
-    const channel = new BroadcastChannel(AUTH_CHANNEL_NAME);
+    if (typeof BroadcastChannel === 'undefined') return;
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel(AUTH_CHANNEL_NAME);
+      channel.onmessage = (event) => {
+        if (event.data?.type === 'LOGIN_SUCCESS' && event.data?.username === currentUser.username) {
+          handleLogout(true);
+        }
+      };
+    } catch (err) {
+      console.warn('BroadcastChannel unavailable:', err);
+    }
 
-    channel.onmessage = (event) => {
-      if (event.data.type === 'LOGIN_SUCCESS' && event.data.username === currentUser.username) {
-        handleLogout(true);
-      }
+    return () => {
+      try { channel?.close(); } catch {}
     };
-
-    return () => channel.close();
   }, [isAuthenticated, currentUser]);
 
   // Register real-time cross-machine heartbeat & cleanup on tab close
@@ -1534,11 +1591,10 @@ const App: React.FC = () => {
       setCurrentUser(userData);
       setSessionError('');
       
-      const storage = remember ? localStorage : sessionStorage;
-      storage.setItem('kb_user', JSON.stringify(userData));
+      safeStorageSet('kb_user', JSON.stringify(userData), !remember);
       
-      if (remember) sessionStorage.removeItem('kb_user');
-      else localStorage.removeItem('kb_user');
+      if (remember) safeStorageRemove('kb_user', true);
+      else safeStorageRemove('kb_user');
 
       if (user.role === 'Docs') {
           setCurrentPage('payment');
@@ -1558,8 +1614,8 @@ const App: React.FC = () => {
     }
     setIsAuthenticated(false);
     setCurrentUser(null);
-    sessionStorage.removeItem('kb_user');
-    localStorage.removeItem('kb_user');
+    safeStorageRemove('kb_user', true);
+    safeStorageRemove('kb_user');
     
     setSessionError(forced ? "Tài khoản đã được đăng nhập nơi khác." : "");
   }, [currentUser]);
@@ -1679,19 +1735,19 @@ const App: React.FC = () => {
     }
   }, [currentUser, currentPage]);
 
-  useEffect(() => { localStorage.setItem("logistics_jobs_v2", JSON.stringify(jobs)); }, [jobs]);
-  useEffect(() => { localStorage.setItem("payment_requests_v1", JSON.stringify(paymentRequests)); }, [paymentRequests]);
-  useEffect(() => { localStorage.setItem("logistics_customers_v1", JSON.stringify(customers)); }, [customers]);
-  useEffect(() => { localStorage.setItem("logistics_lines_v1", JSON.stringify(lines)); }, [lines]);
-  useEffect(() => { localStorage.setItem("logistics_users_v1", JSON.stringify(users)); }, [users]);
-  useEffect(() => { localStorage.setItem('amis_custom_receipts', JSON.stringify(customReceipts)); }, [customReceipts]);
-  useEffect(() => { localStorage.setItem('kb_salaries', JSON.stringify(salaries)); }, [salaries]);
-  useEffect(() => { localStorage.setItem('kb_nfc_profiles', JSON.stringify(nfcProfiles)); }, [nfcProfiles]);
+  useEffect(() => { safeStorageSet("logistics_jobs_v2", JSON.stringify(jobs)); }, [jobs]);
+  useEffect(() => { safeStorageSet("payment_requests_v1", JSON.stringify(paymentRequests)); }, [paymentRequests]);
+  useEffect(() => { safeStorageSet("logistics_customers_v1", JSON.stringify(customers)); }, [customers]);
+  useEffect(() => { safeStorageSet("logistics_lines_v1", JSON.stringify(lines)); }, [lines]);
+  useEffect(() => { safeStorageSet("logistics_users_v1", JSON.stringify(users)); }, [users]);
+  useEffect(() => { safeStorageSet('amis_custom_receipts', JSON.stringify(customReceipts)); }, [customReceipts]);
+  useEffect(() => { safeStorageSet('kb_salaries', JSON.stringify(salaries)); }, [salaries]);
+  useEffect(() => { safeStorageSet('kb_nfc_profiles', JSON.stringify(nfcProfiles)); }, [nfcProfiles]);
   useEffect(() => {
     const localOnlyConfigs = yearlyConfigs.filter(
       (c) => c.year !== INVESTMENTS_CONFIG_YEAR && c.year !== SETTLEMENTS_CONFIG_YEAR
     );
-    localStorage.setItem('kb_yearly_configs', JSON.stringify(localOnlyConfigs));
+    safeStorageSet('kb_yearly_configs', JSON.stringify(localOnlyConfigs));
   }, [yearlyConfigs]);
 
   // FAST REALTIME PAYMENT SYNC:
@@ -1959,7 +2015,7 @@ const App: React.FC = () => {
   };
 
   return (
-    <div className="flex w-full h-screen overflow-hidden bg-slate-50">
+    <div className="flex w-full h-[100dvh] overflow-hidden bg-slate-50">
       <input 
           type="file" 
           ref={folderInputRef} 
@@ -2052,6 +2108,13 @@ const App: React.FC = () => {
           )}
 
           <div className="relative z-10 h-full overflow-y-auto custom-scrollbar p-2">
+            <Suspense
+              fallback={
+                <div className="w-full h-full flex items-center justify-center py-20">
+                  <Loader2 className="w-8 h-8 text-teal-600 animate-spin" />
+                </div>
+              }
+            >
 
             {currentPage === 'entry' && (
               <JobEntry
@@ -2403,6 +2466,7 @@ const App: React.FC = () => {
                 />
             )}
 
+            </Suspense>
           </div>
         </div>
 
