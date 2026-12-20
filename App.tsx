@@ -12,7 +12,7 @@ import { useNotification } from './contexts/NotificationContext';
 import axios from 'axios';
 import { removeUserHeartbeat, registerUserHeartbeat, setUserAvatar, getUserAvatar } from './utils/userAvatar';
 
-import { JobData, Customer, ShippingLine, UserAccount, PaymentRequest, SalaryRecord, InvestmentRecord, SettlementRecord, WebNfcProfile, YearlyConfig, INITIAL_JOB, HeaderMessage, HeaderNotification } from './types';
+import { JobData, Customer, ShippingLine, UserAccount, PaymentRequest, SalaryRecord, InvestmentRecord, SettlementRecord, TaskRecord, WebNfcProfile, YearlyConfig, INITIAL_JOB, HeaderMessage, HeaderNotification } from './types';
 import { MOCK_DATA, MOCK_CUSTOMERS, MOCK_SHIPPING_LINES, BASE_URL_PREFIX } from './constants';
 
 // Lazy-load heavy post-login pages so LoginPage renders immediately on mobile without parsing 8MB+ of PDF/Excel libs
@@ -36,6 +36,7 @@ const BankPage = lazy(() => import('./pages/BankPage').then(m => ({ default: m.B
 const YearlyProfitPage = lazy(() => import('./pages/YearlyProfitPage').then(m => ({ default: m.YearlyProfitPage })));
 const DebtManagement = lazy(() => import('./pages/DebtManagement').then(m => ({ default: m.DebtManagement })));
 const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage').then(m => ({ default: m.ApiKeysPage })));
+const TaskPlannerPage = lazy(() => import('./pages/TaskPlannerPage').then(m => ({ default: m.TaskPlannerPage })));
 
 // Safe storage helpers to prevent iOS Safari QuotaExceededError / Private Mode SecurityError crashes
 const safeStorageSet = (key: string, value: string, useSession = false) => {
@@ -85,6 +86,7 @@ const DEFAULT_USERS: UserAccount[] = [
 const AUTH_CHANNEL_NAME = 'kimberry_auth_channel';
 const INVESTMENTS_CONFIG_YEAR = 9998;
 const SETTLEMENTS_CONFIG_YEAR = 9997;
+const TASKS_CONFIG_YEAR = 9996;
 
 const parseBackupListFromServer = <T,>(
   configs: any,
@@ -174,7 +176,7 @@ const App: React.FC = () => {
   const [sessionError, setSessionError] = useState('');
 
   // --- APP STATE ---
-  const [currentPage, setCurrentPage] = useState<'entry' | 'reports' | 'debt' | 'booking' | 'demurrage' | 'amis-thu' | 'amis-chi' | 'amis-ban' | 'amis-mua' | 'data-lines' | 'data-customers' | 'system' | 'lookup' | 'payment' | 'cvhc' | 'debit-note' | 'salary' | 'investment' | 'settlement' | 'tool-ai' | 'nfc' | 'bank-tcb' | 'bank-mb' | 'yearly-profit' | 'api-keys'>(() => {
+  const [currentPage, setCurrentPage] = useState<'entry' | 'reports' | 'debt' | 'booking' | 'demurrage' | 'amis-thu' | 'amis-chi' | 'amis-ban' | 'amis-mua' | 'data-lines' | 'data-customers' | 'system' | 'lookup' | 'payment' | 'cvhc' | 'debit-note' | 'salary' | 'investment' | 'settlement' | 'tasks' | 'tool-ai' | 'nfc' | 'bank-tcb' | 'bank-mb' | 'yearly-profit' | 'api-keys'>(() => {
       try {
           const savedUserStr = localStorage.getItem('kb_user') || sessionStorage.getItem('kb_user');
           if (savedUserStr) {
@@ -762,13 +764,24 @@ const App: React.FC = () => {
   // --- SETTLEMENT STATE (QUYẾT TOÁN HOÁ ĐƠN - CHỈ ĐỒNG BỘ TỪ SERVER BACKUP, KHÔNG LƯU LOCAL) ---
   const [settlements, setSettlements] = useState<SettlementRecord[]>([]);
 
+  // --- TASK PLANNER STATE (KẾ HOẠCH CÔNG VIỆC) ---
+  const [tasks, setTasks] = useState<TaskRecord[]>(() => {
+      try {
+          const saved = localStorage.getItem('kb_tasks');
+          const parsed = saved ? JSON.parse(saved) : [];
+          return Array.isArray(parsed) ? parsed : [];
+      } catch {
+          return [];
+      }
+  });
+
   // --- YEARLY CONFIG STATE (PROFIT PAGE) ---
   const [yearlyConfigs, setYearlyConfigs] = useState<YearlyConfig[]>(() => {
       try {
           const saved = localStorage.getItem('kb_yearly_configs');
           const parsed = saved ? JSON.parse(saved) : [];
           return Array.isArray(parsed)
-              ? parsed.filter((c: any) => c?.year !== INVESTMENTS_CONFIG_YEAR && c?.year !== SETTLEMENTS_CONFIG_YEAR)
+              ? parsed.filter((c: any) => c?.year !== INVESTMENTS_CONFIG_YEAR && c?.year !== SETTLEMENTS_CONFIG_YEAR && c?.year !== TASKS_CONFIG_YEAR)
               : [];
       } catch {
           return [];
@@ -1020,6 +1033,13 @@ const App: React.FC = () => {
       setYearlyConfigs(prev => upsertSentinelConfig(prev, SETTLEMENTS_CONFIG_YEAR, newSettlements));
   };
 
+  // --- TASK PLANNER HANDLERS ---
+  const handleUpdateTasks = (newTasks: TaskRecord[]) => {
+      setTasks(newTasks);
+      safeStorageSet('kb_tasks', JSON.stringify(newTasks));
+      setYearlyConfigs(prev => upsertSentinelConfig(prev, TASKS_CONFIG_YEAR, newTasks));
+  };
+
   // --- YEARLY CONFIG HANDLERS ---
   const handleUpdateYearlyConfig = (config: YearlyConfig) => {
       setYearlyConfigs(prev => {
@@ -1178,6 +1198,7 @@ const App: React.FC = () => {
             salaries: [...salaries], 
             investments: [...investments],
             settlements: [...settlements],
+            tasks: [...tasks],
             yearlyConfigs: [...yearlyConfigs],
             lockedIds: Array.from(lockedIds) 
         };
@@ -1277,6 +1298,7 @@ const App: React.FC = () => {
       const incSalaries = Array.isArray(incomingData.salaries) ? incomingData.salaries : (incomingData.data?.salaries || incomingData.payload?.salaries || []);
       const incInvestments = Array.isArray(incomingData.investments) ? incomingData.investments : (incomingData.data?.investments || incomingData.payload?.investments || []);
       const incSettlements = Array.isArray(incomingData.settlements) ? incomingData.settlements : (incomingData.data?.settlements || incomingData.payload?.settlements || []);
+      const incTasks = Array.isArray(incomingData.tasks) ? incomingData.tasks : (incomingData.data?.tasks || incomingData.payload?.tasks || []);
       const incConfigs = Array.isArray(incomingData.yearlyConfigs) ? incomingData.yearlyConfigs : (incomingData.data?.yearlyConfigs || incomingData.payload?.yearlyConfigs || []);
 
       setJobs(prev => sanitizeData(mergeArrays(prev, incJobs)));
@@ -1287,6 +1309,13 @@ const App: React.FC = () => {
       setSalaries(prev => mergeArrays(prev, incSalaries));
       if (incInvestments.length > 0) setInvestments(prev => mergeArrays(prev, incInvestments));
       if (incSettlements.length > 0) setSettlements(prev => mergeArrays(prev, incSettlements));
+      if (incTasks.length > 0) {
+          setTasks(prev => {
+              const merged = mergeArrays(prev, incTasks);
+              safeStorageSet('kb_tasks', JSON.stringify(merged));
+              return merged;
+          });
+      }
       setYearlyConfigs(prev => {
           const newConfigs = [...prev];
           incConfigs.forEach((c: YearlyConfig) => {
@@ -1438,9 +1467,15 @@ const App: React.FC = () => {
             SETTLEMENTS_CONFIG_YEAR,
             data.settlements
         );
+        const serverTasks = parseBackupListFromServer<TaskRecord>(
+            data.yearlyConfigs,
+            TASKS_CONFIG_YEAR,
+            data.tasks
+        );
 
         let resolvedInvestments = serverInvestments || [];
         let resolvedSettlements = serverSettlements || [];
+        let resolvedTasks: TaskRecord[] | null = serverTasks;
         let migratedLocalToBackup = false;
 
         // One-time migration if user had unsynced local records before backup sync was enabled
@@ -1471,6 +1506,11 @@ const App: React.FC = () => {
             }
             localStorage.removeItem('kb_settlements');
         } catch {}
+
+        if (resolvedTasks !== null) {
+            setTasks(resolvedTasks);
+            safeStorageSet('kb_tasks', JSON.stringify(resolvedTasks));
+        }
 
         setInvestments(resolvedInvestments);
         setSettlements(resolvedSettlements);
@@ -1652,8 +1692,10 @@ const App: React.FC = () => {
           data.salaries = salaries;
           data.investments = investments;
           data.settlements = settlements;
+          data.tasks = tasks;
           let syncedYearlyConfigs = upsertSentinelConfig(yearlyConfigs, INVESTMENTS_CONFIG_YEAR, investments);
           syncedYearlyConfigs = upsertSentinelConfig(syncedYearlyConfigs, SETTLEMENTS_CONFIG_YEAR, settlements);
+          syncedYearlyConfigs = upsertSentinelConfig(syncedYearlyConfigs, TASKS_CONFIG_YEAR, tasks);
           data.yearlyConfigs = syncedYearlyConfigs;
           data.paymentRequests = paymentRequests;
       } else if (canSyncPaymentOnly) {
@@ -1721,7 +1763,7 @@ const App: React.FC = () => {
     }, delay); 
 
     return () => clearTimeout(timeoutId);
-  }, [jobs, paymentRequests, customers, lines, lockedIds, customReceipts, deletedCustomReceiptIds, localDeletedIds, salaries, investments, settlements, yearlyConfigs, systemPopupContent, isServerAvailable, currentUser]);
+  }, [jobs, paymentRequests, customers, lines, lockedIds, customReceipts, deletedCustomReceiptIds, localDeletedIds, salaries, investments, settlements, tasks, yearlyConfigs, systemPopupContent, isServerAvailable, currentUser]);
 
   // Guard for role Cus (CSKH): strictly confined to Tra cứu, Debit note, Tool AI (+ Thanh toán for CushcmLH)
   useEffect(() => {
@@ -1922,6 +1964,15 @@ const App: React.FC = () => {
                             serverData.settlements
                         );
                         if (syncedSettlements !== null) setSettlements(syncedSettlements);
+                        const syncedTasks = parseBackupListFromServer<TaskRecord>(
+                            serverData.yearlyConfigs,
+                            TASKS_CONFIG_YEAR,
+                            serverData.tasks
+                        );
+                        if (syncedTasks !== null) {
+                            setTasks(syncedTasks);
+                            safeStorageSet('kb_tasks', JSON.stringify(syncedTasks));
+                        }
                         if (serverData.yearlyConfigs) {
                             setYearlyConfigs(serverData.yearlyConfigs);
                             const popupConfig = serverData.yearlyConfigs.find((c: any) => c.year === 9999);
@@ -2321,6 +2372,15 @@ const App: React.FC = () => {
                     salaries={salaries} 
                     yearlyConfigs={yearlyConfigs} 
                     onUpdateConfig={handleUpdateYearlyConfig}
+                />
+            )}
+
+            {currentPage === 'tasks' && (
+                <TaskPlannerPage
+                    tasks={tasks}
+                    onUpdateTasks={handleUpdateTasks}
+                    assigneeSuggestions={users.map(u => u.displayName || u.username)}
+                    currentUsername={currentUser?.displayName || currentUser?.username || ''}
                 />
             )}
 
