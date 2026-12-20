@@ -129,7 +129,7 @@ async function startServer() {
             paymentRequests: [], deletedPaymentIds: [], nfc: [], 
             pending: [], staff: [], longHoangOrders: [],
             headerMessages: [], headerNotifications: [], headerUpdates: [],
-            customReceipts: [], deletedCustomReceiptIds: [], salaries: [], investments: [], settlements: [], yearlyConfigs: {},
+            customReceipts: [], deletedCustomReceiptIds: [], salaries: [], investments: [], settlements: [], tasks: [], yearlyConfigs: {},
             lockedIds: [], processedRequestIds: []
         });
     }
@@ -169,7 +169,7 @@ async function startServer() {
                 paymentRequests: [], deletedPaymentIds: [], nfc: [], 
                 pending: [], staff: [], longHoangOrders: [],
                 headerMessages: [], headerNotifications: [], headerUpdates: [],
-                customReceipts: [], deletedCustomReceiptIds: [], salaries: [], investments: [], settlements: [], yearlyConfigs: {},
+                customReceipts: [], deletedCustomReceiptIds: [], salaries: [], investments: [], settlements: [], tasks: [], yearlyConfigs: {},
                 lockedIds: [], processedRequestIds: []
             };
             
@@ -623,6 +623,7 @@ async function startServer() {
                 if (safeData.salaries) dbState.salaries = mergeLists(dbState.salaries || [], safeData.salaries);
                 if (Array.isArray(safeData.investments)) dbState.investments = safeData.investments;
                 if (Array.isArray(safeData.settlements)) dbState.settlements = safeData.settlements;
+                if (Array.isArray(safeData.tasks)) dbState.tasks = safeData.tasks;
                 if (safeData.yearlyConfigs) dbState.yearlyConfigs = safeData.yearlyConfigs; 
                 if (safeData.longHoangOrders) dbState.longHoangOrders = mergeLists(dbState.longHoangOrders || [], safeData.longHoangOrders);
             } else if (isDocs) {
@@ -751,6 +752,7 @@ async function startServer() {
             if (fullData.salaries) dbState.salaries = mergeLists(dbState.salaries || [], fullData.salaries);
             if (Array.isArray(fullData.investments)) dbState.investments = fullData.investments;
             if (Array.isArray(fullData.settlements)) dbState.settlements = fullData.settlements;
+            if (Array.isArray(fullData.tasks)) dbState.tasks = fullData.tasks;
             if (fullData.yearlyConfigs) dbState.yearlyConfigs = fullData.yearlyConfigs;
             if (fullData.paymentRequests) {
                 dbState.paymentRequests = mergePaymentRequests(dbState.paymentRequests || [], fullData.paymentRequests);

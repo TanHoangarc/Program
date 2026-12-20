@@ -370,6 +370,27 @@ export interface SettlementRecord {
 }
 
 // ============================================================
+// TASK PLANNER RECORD (KẾ HOẠCH CÔNG VIỆC)
+// ============================================================
+export type TaskPriority = 'low' | 'medium' | 'high';
+export type TaskStatus = 'upcoming' | 'completed';
+
+export interface TaskRecord {
+  id: string;
+  title: string;
+  description?: string;
+  date: string; // YYYY-MM-DD
+  endDate?: string; // YYYY-MM-DD (optional multi-day)
+  time?: string; // HH:mm
+  priority: TaskPriority;
+  status: TaskStatus;
+  category?: string;
+  assignee?: string;
+  completedAt?: string;
+  createdAt: string;
+}
+
+// ============================================================
 // YEARLY PROFIT CONFIG
 // ============================================================
 export interface YearlyConfig {
