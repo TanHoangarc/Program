@@ -263,8 +263,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Header */}
         <div className="relative z-10 px-6 py-6 border-b border-white/5 flex justify-between items-center shrink-0">
            <div className="flex items-center space-x-3 text-white">
-              <div className="p-2 bg-gradient-to-tr from-teal-400 to-blue-500 rounded-lg shadow-lg">
-                 <Ship className="w-6 h-6 text-white" />
+              <div className="w-11 h-11 rounded-full bg-white/10 p-0.5 border border-white/20 shadow-lg shrink-0 flex items-center justify-center overflow-hidden">
+                 <img
+                   src="/assets/aistudio/logo_4e03d554.png"
+                   alt="Kimberry Logo"
+                   className="w-full h-full object-contain rounded-full"
+                 />
               </div>
               <div>
                  <h1 className="font-bold text-lg leading-tight tracking-tight">KIMBERRY</h1>

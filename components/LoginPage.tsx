@@ -1,6 +1,6 @@
 
 import React, { useState } from 'react';
-import { Ship, Lock, User, Eye, EyeOff, AlertCircle, ArrowRight, ShieldCheck } from 'lucide-react';
+import { Lock, User, Eye, EyeOff, AlertCircle, ArrowRight, ShieldCheck } from 'lucide-react';
 
 interface LoginPageProps {
   onLogin: (username: string, pass: string, remember: boolean) => void;
@@ -36,8 +36,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, error }) => {
         <div className="bg-gradient-to-br from-blue-900/90 to-slate-900/90 p-6 sm:p-10 text-center relative backdrop-blur-md">
            <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] opacity-10"></div>
            <div className="relative z-10">
-             <div className="mx-auto w-16 h-16 sm:w-20 sm:h-20 bg-white/10 rounded-2xl flex items-center justify-center backdrop-blur-md mb-4 sm:mb-6 border border-white/20 shadow-[0_0_15px_rgba(255,255,255,0.2)]">
-                <Ship className="w-8 h-8 sm:w-10 sm:h-10 text-teal-300" />
+             <div className="mx-auto w-20 h-20 sm:w-24 sm:h-24 bg-white/15 rounded-full p-1 flex items-center justify-center backdrop-blur-md mb-4 sm:mb-5 border border-white/25 shadow-[0_0_24px_rgba(56,189,248,0.35)] overflow-hidden">
+                <img
+                  src="/assets/aistudio/logo_4e03d554.png"
+                  alt="Kimberry Logo"
+                  className="w-full h-full object-contain rounded-full"
+                />
              </div>
              <h1 className="text-xl sm:text-2xl font-black text-white tracking-widest uppercase drop-shadow-md">Kimberry</h1>
              <p className="text-teal-200 text-[11px] sm:text-xs mt-1 uppercase tracking-[0.25em] sm:tracking-[0.3em] font-semibold flex items-center justify-center gap-2">
