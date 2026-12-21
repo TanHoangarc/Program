@@ -2,6 +2,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { LayoutDashboard, FileInput, Ship, Container, Building2, UserCircle, Briefcase, FileUp, FileText, CreditCard, ShoppingCart, Database, RotateCcw, ChevronRight, Settings, BadgeDollarSign, LogOut, Send, Search, Landmark, FileCheck, ChevronDown, X, Coins, Cpu, IdCard, Sparkles, Zap, TrendingUp, Key, WalletCards } from 'lucide-react';
 import { getUserAvatar } from '../utils/userAvatar';
+import { BRAND_LOGO_SRC } from '../utils/brandLogo';
 
 interface SidebarProps {
   currentPage: 'entry' | 'reports' | 'debt' | 'booking' | 'demurrage' | 'amis-thu' | 'amis-chi' | 'amis-ban' | 'amis-mua' | 'data-lines' | 'data-customers' | 'system' | 'lookup' | 'payment' | 'cvhc' | 'debit-note' | 'salary' | 'investment' | 'settlement' | 'tool-ai' | 'nfc' | 'bank-tcb' | 'bank-mb' | 'yearly-profit' | 'api-keys';
@@ -265,7 +266,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
            <div className="flex items-center space-x-3 text-white">
               <div className="w-11 h-11 rounded-full bg-white/10 p-0.5 border border-white/20 shadow-lg shrink-0 flex items-center justify-center overflow-hidden">
                  <img
-                   src="/assets/aistudio/logo_4e03d554.png"
+                   src={BRAND_LOGO_SRC}
                    alt="Kimberry Logo"
                    className="w-full h-full object-contain rounded-full"
                  />

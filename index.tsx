@@ -2,6 +2,15 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { NotificationProvider } from './contexts/NotificationContext';
+import { BRAND_LOGO_SRC } from './utils/brandLogo';
+
+if (typeof document !== 'undefined') {
+  document
+    .querySelectorAll<HTMLLinkElement>('link[rel="icon"], link[rel="apple-touch-icon"]')
+    .forEach((link) => {
+      link.href = BRAND_LOGO_SRC;
+    });
+}
 
 // Polyfills for older iOS Safari / mobile WebKit browsers
 if (typeof (Promise as any).withResolvers !== 'function') {

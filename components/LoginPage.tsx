@@ -1,6 +1,7 @@
 
 import React, { useState } from 'react';
 import { Lock, User, Eye, EyeOff, AlertCircle, ArrowRight, ShieldCheck } from 'lucide-react';
+import { BRAND_LOGO_SRC } from '../utils/brandLogo';
 
 interface LoginPageProps {
   onLogin: (username: string, pass: string, remember: boolean) => void;
@@ -38,7 +39,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin, error }) => {
            <div className="relative z-10">
              <div className="mx-auto w-20 h-20 sm:w-24 sm:h-24 bg-white/15 rounded-full p-1 flex items-center justify-center backdrop-blur-md mb-4 sm:mb-5 border border-white/25 shadow-[0_0_24px_rgba(56,189,248,0.35)] overflow-hidden">
                 <img
-                  src="/assets/aistudio/logo_4e03d554.png"
+                  src={BRAND_LOGO_SRC}
                   alt="Kimberry Logo"
                   className="w-full h-full object-contain rounded-full"
                 />

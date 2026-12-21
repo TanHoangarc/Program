@@ -1242,6 +1242,7 @@ Yêu cầu chất lượng:
     app.use(["/api/cvhc", "/cvhc"], express.static(CVHC_ROOT));
     app.use(["/api/sign", "/sign"], express.static(SIGN_DIR));
     app.use(["/api/uploads", "/uploads"], express.static(ROOT_DIR));
+    app.use(express.static(path.join(__dirname, 'public')));
 
     // Vite middleware for development
     if (process.env.NODE_ENV !== "production") {
