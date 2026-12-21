@@ -1,7 +1,7 @@
 
 import React, { useState } from 'react';
 import { Lock, User, Eye, EyeOff, AlertCircle, ArrowRight, ShieldCheck } from 'lucide-react';
-import { BRAND_LOGO_SRC } from '../utils/brandLogo';
+import { BRAND_LOGO_SRC } from '../constants';
 
 interface LoginPageProps {
   onLogin: (username: string, pass: string, remember: boolean) => void;

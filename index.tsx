@@ -2,7 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { NotificationProvider } from './contexts/NotificationContext';
-import { BRAND_LOGO_SRC } from './utils/brandLogo';
+import { BRAND_LOGO_SRC } from './constants';
 
 if (typeof document !== 'undefined') {
   document
