@@ -388,20 +388,29 @@ const AMIS_FILLER_JS = `(() => {
     try {
       document.execCommand('delete', false);
     } catch {}
-    let inserted = false;
+    let ok = false;
     try {
-      inserted = document.execCommand('insertText', false, strVal);
+      ok = document.execCommand('insertText', false, strVal);
     } catch {}
-    if (!inserted || String(inputEl.value || '') !== strVal) {
+    if (!ok || inputEl.value !== strVal) {
       setNativeValue(inputEl, strVal);
+      inputEl.dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          cancelable: true,
+          inputType: 'insertText',
+          data: strVal
+        })
+      );
     }
   }
 
-  // Commit text WITHOUT pressing Enter (Enter in MISA grid auto-spawns/duplicates rows!)
+  // Never press Enter here: in MISA AMIS grid, Enter spawns extra/duplicate rows
   async function typeAndCommitText(inputEl, text) {
     if (!inputEl) return false;
     inputEl.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
     clickElement(inputEl);
+    inputEl.focus();
     await sleep(70);
     insertTextIntoElement(inputEl, text);
     await sleep(90);
@@ -590,7 +599,6 @@ const AMIS_FILLER_JS = `(() => {
       return txt.includes('thêm mới (f9)') || txt.includes('thêm mới(f9)');
     });
     if (matches.length > 0) {
-      // Pick the most compact clickable container (not a huge wrapper)
       matches.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
       return matches[0];
     }
@@ -598,7 +606,6 @@ const AMIS_FILLER_JS = `(() => {
   }
 
   function findProjectCreateModal() {
-    // Look for any visible modal/popup that contains unique Project form markers
     const markers = Array.from(document.querySelectorAll('label, span, div')).filter((el) => {
       if (!isVisible(el) || el.children.length > 3) return false;
       const t = normalizeText(el.textContent);
@@ -671,9 +678,9 @@ const AMIS_FILLER_JS = `(() => {
     return false;
   }
 
-  async function selectOrCreateProject(row, colIndex, projectCode, projectName, totalText) {
+  async function selectOrCreateProject(row, colIndex, headerTh, projectCode, projectName, totalText) {
     if (!projectCode) return false;
-    const inputEl = await activateCellInput(row, colIndex);
+    const inputEl = await activateCellInput(row, colIndex, headerTh);
     if (!inputEl) return false;
 
     const targetNorm = normalizeText(projectCode);
@@ -722,9 +729,8 @@ const AMIS_FILLER_JS = `(() => {
 
     if (addNewBtn) {
       clickElement(addNewBtn, true);
-      // Also click closest parent button/item in case click listener is on parent
       if (addNewBtn.parentElement && addNewBtn.parentElement !== document.body) {
-        await sleep(80);
+        await sleep(90);
         if (!findProjectCreateModal()) {
           clickElement(addNewBtn.parentElement, true);
         }
@@ -785,10 +791,10 @@ const AMIS_FILLER_JS = `(() => {
     await sleep(550);
 
     // Ensure the project is selected in the row cell
-    const cell = row.querySelectorAll('td')[colIndex];
+    const cell = resolveCell(row, colIndex, headerTh);
     const cellText = normalizeText(cell ? (cell.innerText || cell.querySelector('input')?.value || '') : '');
     if (!cellText.includes(targetNorm)) {
-      const retryInput = await activateCellInput(row, colIndex);
+      const retryInput = await activateCellInput(row, colIndex, headerTh);
       if (retryInput) {
         await selectFromCombobox(retryInput, projectCode, 500);
       }
@@ -833,11 +839,11 @@ const AMIS_FILLER_JS = `(() => {
 
     if (!labelEl) return null;
 
+    // 1) Look inside ancestor container (up to 3 levels)
     let parent = labelEl.parentElement;
     for (let depth = 0; depth < 3 && parent && parent !== root.parentElement; depth++) {
-      const inputs = Array.from(
-        parent.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), textarea')
-      ).filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
+      const inputs = Array.from(parent.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), textarea'))
+        .filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
       if (inputs.length === 1) return inputs[0];
       if (inputs.length > 1) {
         const lRect = labelEl.getBoundingClientRect();
@@ -853,10 +859,10 @@ const AMIS_FILLER_JS = `(() => {
       parent = parent.parentElement;
     }
 
+    // 2) Geometric fallback: nearest visible input right below the label
     const lRect = labelEl.getBoundingClientRect();
-    const allInputs = Array.from(
-      root.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), textarea')
-    ).filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
+    const allInputs = Array.from(root.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), textarea'))
+      .filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
 
     let best = null;
     let bestScore = Infinity;
@@ -892,9 +898,8 @@ const AMIS_FILLER_JS = `(() => {
 
   function isBlankFeeRow(row, colMap) {
     if (!row) return false;
-    const tds = row.querySelectorAll('td');
-    const codeTd = tds[colMap.itemCode ?? 1];
-    const nameTd = tds[colMap.itemName ?? 2];
+    const codeTd = resolveCell(row, colMap.itemCode ?? 1, colMap.ths?.itemCode);
+    const nameTd = resolveCell(row, colMap.itemName ?? 2, colMap.ths?.itemName);
     const codeVal = normalizeText(codeTd ? (codeTd.querySelector('input')?.value || codeTd.innerText) : '');
     const nameVal = normalizeText(nameTd ? (nameTd.querySelector('input')?.value || nameTd.innerText) : '');
     return !codeVal && !nameVal;
@@ -913,20 +918,64 @@ const AMIS_FILLER_JS = `(() => {
 
   function getColumnMap(table) {
     const headerRow = table.querySelector('thead tr') || table.querySelector('tr');
-    if (!headerRow) return {};
+    if (!headerRow) return { ths: {} };
     const ths = Array.from(headerRow.querySelectorAll('th'));
-    const map = {};
+    const map = { ths: {} };
+
+    const assignCol = (key, idx, th, isExact) => {
+      if (isExact || map[key] === undefined) {
+        map[key] = idx;
+        map.ths[key] = th;
+      }
+    };
+
     ths.forEach((th, idx) => {
       const t = normalizeText(th.innerText || th.textContent);
-      if (t.includes('mã hàng')) map.itemCode = idx;
-      else if (t === 'tên hàng' || t.startsWith('tên hàng')) map.itemName = idx;
-      else if (t === 'đvt' || t.includes('đơn vị tính')) map.unit = idx;
-      else if (t.includes('số lượng')) map.quantity = idx;
-      else if (t.includes('đơn giá')) map.unitPrice = idx;
-      else if (t.includes('% thuế') || t.includes('thuế gtgt') && t.includes('%')) map.vatRate = idx;
-      else if (t === 'công trình') map.projectCode = idx;
+      if (t === 'mã hàng' || t.includes('mã hàng')) {
+        assignCol('itemCode', idx, th, t === 'mã hàng');
+      } else if (t === 'tên hàng' || t.startsWith('tên hàng')) {
+        assignCol('itemName', idx, th, t === 'tên hàng');
+      } else if (t === 'đvt' || t.includes('đơn vị tính')) {
+        assignCol('unit', idx, th, t === 'đvt');
+      } else if (t === 'số lượng' || (t.includes('số lượng') && !t.includes('quy đổi'))) {
+        assignCol('quantity', idx, th, t === 'số lượng');
+      } else if (
+        t === 'đơn giá' ||
+        (t.includes('đơn giá') && !t.includes('sau thuế') && !t.includes('vốn') && !t.includes('quy đổi') && !t.includes('ngoại tệ'))
+      ) {
+        assignCol('unitPrice', idx, th, t === 'đơn giá');
+      } else if (t === '% thuế gtgt' || t.includes('% thuế') || (t.includes('thuế gtgt') && t.includes('%'))) {
+        assignCol('vatRate', idx, th, t === '% thuế gtgt');
+      } else if (t === 'công trình') {
+        assignCol('projectCode', idx, th, true);
+      }
     });
     return map;
+  }
+
+  function resolveCell(row, colIndex, headerTh) {
+    if (!row) return null;
+    const tds = Array.from(row.querySelectorAll('td'));
+    let cell = colIndex !== undefined && colIndex >= 0 ? tds[colIndex] : null;
+    // Verify horizontal alignment with header <th> when available so we always hit the exact column
+    if (headerTh && isVisible(headerTh)) {
+      const thRect = headerTh.getBoundingClientRect();
+      const thCenter = (thRect.left + thRect.right) / 2;
+      const cellAligned = (() => {
+        if (!cell || !isVisible(cell)) return false;
+        const cr = cell.getBoundingClientRect();
+        return thCenter >= cr.left - 8 && thCenter <= cr.right + 8;
+      })();
+      if (!cellAligned) {
+        const matchedTd = tds.find((td) => {
+          if (!isVisible(td)) return false;
+          const r = td.getBoundingClientRect();
+          return thCenter >= r.left - 4 && thCenter <= r.right + 4;
+        });
+        if (matchedTd) cell = matchedTd;
+      }
+    }
+    return cell;
   }
 
   function getDataRows(table) {
@@ -942,10 +991,8 @@ const AMIS_FILLER_JS = `(() => {
     });
   }
 
-  async function activateCellInput(row, colIndex) {
-    if (colIndex === undefined || colIndex < 0) return null;
-    const tds = row.querySelectorAll('td');
-    const cell = tds[colIndex];
+  async function activateCellInput(row, colIndex, headerTh) {
+    const cell = resolveCell(row, colIndex, headerTh);
     if (!cell) return null;
 
     cell.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
@@ -959,7 +1006,13 @@ const AMIS_FILLER_JS = `(() => {
       await sleep(160);
       input = cell.querySelector('input:not([type="hidden"]), textarea');
     }
-    if (!input && document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')) {
+    // Strictly ensure activeElement belongs to THIS cell so we never type into the wrong column
+    if (
+      !input &&
+      document.activeElement &&
+      cell.contains(document.activeElement) &&
+      (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')
+    ) {
       input = document.activeElement;
     }
     return input;
@@ -1042,31 +1095,34 @@ const AMIS_FILLER_JS = `(() => {
       if (stopRequested) return;
 
       // Step 3: Append " BILL <billCode>" directly after AMIS's auto-filled Diễn giải
-      if (payload.billCode || payload.description) {
-        updateHud('Đang cập nhật Diễn giải...', 32, totalText, true);
+      const billSuffixCode = String(payload.billCode || payload.projectCode || '').trim();
+      if (billSuffixCode || payload.description) {
+        updateHud('Đang nối BILL vào Diễn giải...', 32, totalText, true);
         const descInput = findInputByLabel('Diễn giải');
         if (descInput) {
-          const currentDesc = String(descInput.value || '').trim();
-          const bill = String(payload.billCode || '').trim();
-          let finalDesc = payload.description || currentDesc;
-          if (bill) {
-            if (currentDesc && normalizeText(currentDesc) !== 'bán hàng') {
-              finalDesc = currentDesc.toUpperCase().includes(bill.toUpperCase())
-                ? currentDesc
-                : currentDesc + ' BILL ' + bill;
-            } else if (payload.description) {
-              finalDesc = payload.description;
+          const buildDesc = (baseText) => {
+            const cur = String(baseText || '').trim();
+            if (billSuffixCode) {
+              if (cur && normalizeText(cur) !== 'bán hàng') {
+                return cur.toUpperCase().includes(billSuffixCode.toUpperCase())
+                  ? cur
+                  : cur + ' BILL ' + billSuffixCode;
+              }
+              if (payload.description) return payload.description;
+              return 'Bán hàng BILL ' + billSuffixCode;
             }
-          }
+            return payload.description || cur;
+          };
+
+          const finalDesc = buildDesc(descInput.value);
           await typeAndCommitText(descInput, finalDesc);
-          // Re-verify once after 250ms in case AMIS finishes a delayed customer overwrite
-          await sleep(250);
-          if (bill && !String(descInput.value || '').toUpperCase().includes(bill.toUpperCase())) {
-            const latest = String(descInput.value || '').trim();
-            const patched = latest && normalizeText(latest) !== 'bán hàng'
-              ? latest + ' BILL ' + bill
-              : finalDesc;
-            await typeAndCommitText(descInput, patched);
+
+          // Re-verify twice (350ms & 700ms) in case AMIS finishes a delayed customer auto-fill
+          for (const waitCheck of [350, 450]) {
+            await sleep(waitCheck);
+            if (billSuffixCode && !String(descInput.value || '').toUpperCase().includes(billSuffixCode.toUpperCase())) {
+              await typeAndCommitText(descInput, buildDesc(descInput.value));
+            }
           }
         }
       }
@@ -1109,7 +1165,6 @@ const AMIS_FILLER_JS = `(() => {
         }
         await sleep(200);
 
-        // AMIS automatically focuses the note input in the "Tên hàng" column right after clicking "Thêm ghi chú"
         let activeInput = null;
         if (
           document.activeElement &&
@@ -1123,7 +1178,7 @@ const AMIS_FILLER_JS = `(() => {
           const rows = getDataRows(table);
           noteRow = noteRow || rows[rows.length - 1] || rows[0];
           if (noteRow) {
-            activeInput = await activateCellInput(noteRow, colMap.itemName ?? 2);
+            activeInput = await activateCellInput(noteRow, colMap.itemName ?? 2, colMap.ths?.itemName);
           }
         }
 
@@ -1134,7 +1189,7 @@ const AMIS_FILLER_JS = `(() => {
         return noteRow;
       }
 
-      // Step 6: Top Note (B/L: ...) -> Click "Thêm ghi chú", fill B/L, then delete any empty fee row ABOVE it
+      // Step 6: Top Note (B/L: ...) -> Click "Thêm ghi chú", fill B/L, then delete blank fee row(s) ABOVE it
       if (payload.topNote) {
         if (stopRequested) return;
         updateHud('Đang bấm "Thêm ghi chú" và điền: ' + payload.topNote, 46, totalText, true);
@@ -1147,7 +1202,7 @@ const AMIS_FILLER_JS = `(() => {
           if (noteIdx === -1) {
             noteIdx = rowsAfterNote.findIndex((tr) => normalizeText(tr.innerText).includes(noteNorm));
           }
-          // Delete any blank fee rows above the newly inserted B/L note row
+          // Delete any blank fee row(s) above the newly inserted B/L note row
           for (let rIdx = noteIdx - 1; rIdx >= 0; rIdx--) {
             const candidate = rowsAfterNote[rIdx];
             if (isBlankFeeRow(candidate, colMap)) {
@@ -1165,7 +1220,7 @@ const AMIS_FILLER_JS = `(() => {
         }
       }
 
-      // Step 7: Fill each fee row (never pressing Enter so AMIS never spawns extra/duplicate rows)
+      // Step 7: Fill each fee row (never pressing Enter/Tab so AMIS never spawns extra/duplicate rows)
       const items = Array.isArray(payload.items) ? payload.items : [];
       for (let i = 0; i < items.length; i++) {
         if (stopRequested) return;
@@ -1201,7 +1256,7 @@ const AMIS_FILLER_JS = `(() => {
         if (!row) continue;
 
         // 7a. Mã hàng (TK công nợ & TK doanh thu tự động trên AMIS, không nhập lại)
-        const codeInput = await activateCellInput(row, colMap.itemCode ?? 1);
+        const codeInput = await activateCellInput(row, colMap.itemCode ?? 1, colMap.ths?.itemCode);
         if (codeInput) {
           await selectFromCombobox(codeInput, item.itemCode, 550);
           await sleep(500);
@@ -1210,16 +1265,16 @@ const AMIS_FILLER_JS = `(() => {
 
         // 7b. Số lượng
         if (item.quantity !== undefined && colMap.quantity !== undefined) {
-          const qtyInput = await activateCellInput(row, colMap.quantity);
+          const qtyInput = await activateCellInput(row, colMap.quantity, colMap.ths?.quantity);
           if (qtyInput) {
             await fillNumericCell(qtyInput, item.quantity);
           }
         }
         if (stopRequested) return;
 
-        // 7c. Đơn giá
+        // 7c. Đơn giá (xác nhận đúng cột header "Đơn giá" + dùng ms-number input)
         if (item.unitPrice !== undefined && colMap.unitPrice !== undefined) {
-          const priceInput = await activateCellInput(row, colMap.unitPrice);
+          const priceInput = await activateCellInput(row, colMap.unitPrice, colMap.ths?.unitPrice);
           if (priceInput) {
             await fillNumericCell(priceInput, Math.round(Number(item.unitPrice) || 0));
             await sleep(150);
@@ -1229,7 +1284,7 @@ const AMIS_FILLER_JS = `(() => {
 
         // 7d. % Thuế GTGT
         if (item.vatRate !== undefined && item.vatRate !== '' && colMap.vatRate !== undefined) {
-          const vatInput = await activateCellInput(row, colMap.vatRate);
+          const vatInput = await activateCellInput(row, colMap.vatRate, colMap.ths?.vatRate);
           if (vatInput) {
             await selectFromCombobox(vatInput, String(item.vatRate), 350);
           }
@@ -1239,7 +1294,7 @@ const AMIS_FILLER_JS = `(() => {
         // 7e. Công trình (tự bấm + Thêm mới (F9) nếu chưa có trong AMIS)
         if (item.projectCode && colMap.projectCode !== undefined) {
           const projName = item.projectName || payload.projectName || payload.billCode || item.projectCode;
-          await selectOrCreateProject(row, colMap.projectCode, item.projectCode, projName, totalText);
+          await selectOrCreateProject(row, colMap.projectCode, colMap.ths?.projectCode, item.projectCode, projName, totalText);
         }
 
         await sleep(180);

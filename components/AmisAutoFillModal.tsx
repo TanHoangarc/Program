@@ -388,7 +388,7 @@ export const AmisAutoFillModal: React.FC<AmisAutoFillModalProps> = ({
                       Đã có bản cập nhật Extension v{AMIS_EXTENSION_VERSION} (đang dùng v{extensionVersion})
                     </p>
                     <p className="text-blue-800/90">
-                      Bản mới sửa lỗi nối <strong>BILL</strong> vào Diễn giải, tự xóa dòng trống thừa, không lặp dòng phí, nhập chuẩn <strong>Đơn giá</strong> và tự bấm <strong>+ Thêm mới (F9)</strong> tạo Công trình. Tải lại ZIP giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions.
+                      Bản mới sửa lỗi nối <strong>BILL</strong> vào Diễn giải, tự xóa dòng trống thừa, không lặp dòng phí, nhập chuẩn cột <strong>Đơn giá</strong> và tự bấm <strong>+ Thêm mới (F9)</strong> tạo Công trình. Tải lại ZIP giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions.
                     </p>
                   </div>
                   <button
