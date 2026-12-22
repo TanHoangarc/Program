@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.6.4';
+export const AMIS_EXTENSION_VERSION = '1.6.5';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 
@@ -2538,176 +2538,59 @@ const KML_LOADER_JS = `(() => {
     const bookingUpper = String(bookingNo || '').trim().toUpperCase();
     const allDocs = getAllDocs();
 
-    const getHeaderText = (rootEl) => {
-      const headers = Array.from(rootEl.querySelectorAll('.datagrid-header, thead'));
-      return normalizeText(headers.map((h) => h.innerText || h.textContent || '').join(' '));
-    };
+    const extractCodeFromRow = (tr, jobField, consolField) => {
+      let consol = '';
+      const consolCell = consolField ? tr.querySelector('td[field="' + consolField + '"]') : null;
+      const consolSearchText = (consolCell ? consolCell.innerText : '') + ' ' + (tr.innerText || '');
+      const cMatch = consolSearchText.match(/\\bKML00[A-Z0-9]+\\b/i);
+      if (cMatch) consol = cMatch[0].toUpperCase();
 
-    const isSubgridHeader = (hTxt) => {
-      // Subgrid uniquely has "job no" and ("consol_no" / "shipper_ref" / "cus_no" / "node")
-      // Exclude the outer main grid which has "booking_etd" / "consol pod"
-      if (hTxt.includes('booking_etd') || hTxt.includes('consol pod')) return false;
-      return (
-        hTxt.includes('job no') &&
-        (hTxt.includes('consol') || hTxt.includes('shipper_ref') || hTxt.includes('cus_no') || hTxt.includes('node'))
-      );
-    };
-
-    // 1) Search across ALL documents (including iframes inside .datagrid-row-detail) for the EasyUI subgrid .datagrid-view
-    let subgridRoot = null;
-    const candidateViews = [];
-    for (const d of allDocs) {
-      const views = Array.from(d.querySelectorAll('.datagrid-view, .datagrid-wrap'));
-      for (const v of views) {
-        const style = d.defaultView ? d.defaultView.getComputedStyle(v) : null;
-        if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
-        const hTxt = getHeaderText(v);
-        if (isSubgridHeader(hTxt)) {
-          candidateViews.push(v);
-        }
-      }
-    }
-    if (candidateViews.length > 0) {
-      // Prefer innermost subgrid view (so we never pick an outer wrapper)
-      const innermost = candidateViews.filter((v) => !candidateViews.some((o) => o !== v && v.contains(o)));
-      subgridRoot = innermost[0] || candidateViews[0];
-    }
-
-    // 2) Fallback: look inside .datagrid-row-detail (including any nested iframe document inside it)
-    if (!subgridRoot) {
-      for (const d of allDocs) {
-        const details = Array.from(d.querySelectorAll('.datagrid-row-detail')).filter((el) => {
-          const st = d.defaultView ? d.defaultView.getComputedStyle(el) : null;
-          return !st || (st.display !== 'none' && st.visibility !== 'hidden');
-        });
-        for (const det of details) {
-          const fr = det.querySelector('iframe, frame');
-          if (fr) {
-            try {
-              if (fr.contentDocument && fr.contentDocument.body) {
-                const subTxt = normalizeText(fr.contentDocument.body.innerText || '');
-                if (subTxt.includes('job no') || subTxt.includes('consol_no') || /kml00[a-z0-9]+/i.test(subTxt)) {
-                  subgridRoot = fr.contentDocument.querySelector('.datagrid-view') || fr.contentDocument.body;
-                  break;
-                }
-              }
-            } catch {}
-          }
-          const detTxt = normalizeText(det.innerText || '');
-          if (detTxt.includes('job no') || detTxt.includes('consol_no') || /kml00[a-z0-9]+/i.test(detTxt)) {
-            subgridRoot = det.querySelector('.datagrid-view') || det;
-            break;
-          }
-        }
-        if (subgridRoot) break;
-      }
-    }
-
-    // 3) Fallback: any plain table across all docs containing "Job No" and "consol_no"
-    if (!subgridRoot) {
-      for (const d of allDocs) {
-        const tables = Array.from(d.querySelectorAll('table'));
-        const foundTbl = tables.find((t) => {
-          const txt = normalizeText(t.innerText || '');
-          return txt.includes('job no') && (txt.includes('consol_no') || /kml00[a-z0-9]+/i.test(txt));
-        });
-        if (foundTbl) {
-          subgridRoot = foundTbl.closest('.datagrid-view') || foundTbl;
-          break;
-        }
-      }
-    }
-
-    if (!subgridRoot) return null;
-    if (Array.from(subgridRoot.querySelectorAll('.datagrid-mask, .datagrid-mask-msg')).some(isVisible)) {
-      return null; // Still loading
-    }
-
-    // Identify field names from EasyUI subgrid headers (combine view2 + view1 headers)
-    let jobField = null;
-    let consolField = null;
-    const headerTds = Array.from(
-      subgridRoot.querySelectorAll('.datagrid-view2 .datagrid-header td[field], .datagrid-header td[field], thead th, thead td')
-    );
-    for (const h of headerTds) {
-      const txt = normalizeText(h.innerText || h.textContent);
-      const fld = h.getAttribute('field');
-      if (fld) {
-        if (txt === 'job no' || txt.includes('job no') || fld.toLowerCase().includes('job')) {
-          if (!jobField || txt === 'job no') jobField = fld;
-        }
-        if (txt === 'consol_no' || txt.includes('consol_no') || fld.toLowerCase().includes('consol')) {
-          if (!consolField || txt === 'consol_no') consolField = fld;
-        }
-      }
-    }
-
-    // Read body rows from view2 (contains Job No & consol_no) in DOM order (top -> bottom)
-    const bodyContainer =
-      subgridRoot.querySelector('.datagrid-view2 .datagrid-body') ||
-      subgridRoot.querySelector('.datagrid-body') ||
-      subgridRoot;
-    const rawRows = Array.from(bodyContainer.querySelectorAll('tr.datagrid-row, tbody tr')).filter((tr) => {
-      if (tr.querySelector('th')) return false;
-      if (tr.closest('.datagrid-header')) return false;
-      const txt = normalizeText(tr.innerText || tr.textContent);
-      return txt.length > 0;
-    });
-
-    if (rawRows.length === 0) return null;
-
-    let foundConsol = '';
-    const rawEntries = [];
-
-    // Clear any stale row tags from previous runs
-    for (const d of allDocs) {
-      for (const oldTr of d.querySelectorAll('tr[data-kb-kml-job]')) {
-        oldTr.removeAttribute('data-kb-kml-job');
-        oldTr.removeAttribute('data-kb-kml-seq');
-      }
-    }
-
-    for (const tr of rawRows) {
-      // 1) Extract Consol (KML00...) from consol_no cell, Job No cell, or full row
-      if (!foundConsol) {
-        const consolCell = consolField ? tr.querySelector('td[field="' + consolField + '"]') : null;
-        const consolSearchText = (consolCell ? consolCell.innerText : '') + ' ' + (tr.innerText || '');
-        const cMatch = consolSearchText.match(/\\bKML00[A-Z0-9]+\\b/i);
-        if (cMatch) {
-          foundConsol = cMatch[0].toUpperCase();
-        }
-      }
-
-      // 2) Extract Job Code from Job No column
-      const jobCell = jobField ? tr.querySelector('td[field="' + jobField + '"]') : null;
       let jobCode = '';
+      const jobCell = jobField ? tr.querySelector('td[field="' + jobField + '"]') : null;
 
-      if (jobCell) {
-        const lines = String(jobCell.innerText || jobCell.textContent || '')
+      const pickJobLineFromCell = (cell) => {
+        if (!cell) return '';
+        const lines = String(cell.innerText || cell.textContent || '')
           .split(/[\\r\\n]+/)
           .map((s) => s.trim())
           .filter(Boolean);
-
-        // First line in Job No cell that is NOT KML00... and NOT the booking number itself
         const firstValid = lines.find((line) => {
           const up = line.toUpperCase();
           if (/^KML00[A-Z0-9]+$/i.test(up)) return false;
           if (bookingUpper && up === bookingUpper) return false;
           return /^[A-Z0-9][A-Z0-9_-]{5,}$/i.test(up);
         });
-        if (firstValid) {
-          jobCode = firstValid.toUpperCase();
-        } else {
-          const link = jobCell.querySelector('a');
-          if (link && link.textContent) {
-            jobCode = link.textContent.trim().toUpperCase();
+        if (firstValid) return firstValid.toUpperCase();
+        const link = cell.querySelector('a');
+        if (link && link.textContent) {
+          const lt = link.textContent.trim().toUpperCase();
+          if (lt && !/^KML00[A-Z0-9]+$/i.test(lt) && lt !== bookingUpper) return lt;
+        }
+        return '';
+      };
+
+      if (jobCell) {
+        jobCode = pickJobLineFromCell(jobCell);
+      }
+
+      // Check any multi-line cell in this row that contains KML00... (the Job No cell on KML has JobCode on line 1, KML00... on line 2)
+      if (!jobCode) {
+        const tds = Array.from(tr.querySelectorAll('td'));
+        for (const td of tds) {
+          const tdTxt = String(td.innerText || td.textContent || '');
+          if (/\\bKML00[A-Z0-9]+\\b/i.test(tdTxt) && /[\\r\\n]/.test(tdTxt)) {
+            const candidate = pickJobLineFromCell(td);
+            if (candidate) {
+              jobCode = candidate;
+              break;
+            }
           }
         }
       }
 
+      // Fallback: scan full row text for typical KML job code (e.g. KMLSHA12140028) that isn't KML00...
       if (!jobCode) {
-        // Fallback: scan row cells/text for typical KML job code (e.g. KMLSHA12140028) that isn't KML00...
-        const tokens = String(tr.innerText || '').match(/\\b[A-Z]{2,}[A-Z0-9]{6,}\\b/g) || [];
+        const tokens = String(tr.innerText || tr.textContent || '').match(/\\b[A-Z]{2,}[A-Z0-9]{6,}\\b/gi) || [];
         const matchTok = tokens.find((tok) => {
           const up = tok.toUpperCase();
           if (/^KML00/.test(up)) return false;
@@ -2717,45 +2600,202 @@ const KML_LOADER_JS = `(() => {
         if (matchTok) jobCode = matchTok.toUpperCase();
       }
 
-      if (jobCode) {
-        let directUrl = '';
-        const a = tr.querySelector('a[href*="biz_shipment/edit"]');
-        if (a && a.getAttribute('href')) {
+      let directUrl = '';
+      const a = tr.querySelector('a[href*="biz_shipment/edit"]');
+      if (a && a.getAttribute('href')) {
+        try {
+          directUrl = new URL(a.getAttribute('href'), tr.ownerDocument.location.href).href;
+        } catch {}
+      }
+
+      return { consol, jobCode, directUrl };
+    };
+
+    const finalizeEntries = (foundConsol, rawEntries) => {
+      if (rawEntries.length === 0 && !foundConsol) return null;
+
+      // Clear any stale row tags from previous runs
+      for (const d of allDocs) {
+        for (const oldTr of d.querySelectorAll('tr[data-kb-kml-job]')) {
+          oldTr.removeAttribute('data-kb-kml-job');
+          oldTr.removeAttribute('data-kb-kml-seq');
+        }
+      }
+
+      // Reverse order: take from LAST row to FIRST row as requested by user & tag DOM rows for double-click opening
+      const reversedUnique = [];
+      const reversedItems = [];
+      const seenCodes = new Set();
+      for (let i = rawEntries.length - 1; i >= 0; i--) {
+        const entry = rawEntries[i];
+        if (!seenCodes.has(entry.jobCode)) {
+          const seq = reversedItems.length;
+          seenCodes.add(entry.jobCode);
+          reversedUnique.push(entry.jobCode);
+          entry.tr.setAttribute('data-kb-kml-job', entry.jobCode);
+          entry.tr.setAttribute('data-kb-kml-seq', String(seq));
+          reversedItems.push({
+            seq,
+            jobCode: entry.jobCode,
+            directUrl: entry.directUrl || ''
+          });
+        }
+      }
+
+      return {
+        consol: foundConsol,
+        jobCodes: reversedUnique,
+        items: reversedItems
+      };
+    };
+
+    const tryExtractFromRoot = (rootEl) => {
+      if (!rootEl) return null;
+
+      let jobField = null;
+      let consolField = null;
+      const headerTds = Array.from(
+        rootEl.querySelectorAll('.datagrid-view2 .datagrid-header td[field], .datagrid-header td[field], thead th, thead td')
+      );
+      for (const h of headerTds) {
+        const txt = normalizeText(h.innerText || h.textContent);
+        const fld = h.getAttribute('field');
+        if (fld) {
+          if (txt === 'job no' || txt.includes('job no') || fld.toLowerCase().includes('job')) {
+            if (!jobField || txt === 'job no') jobField = fld;
+          }
+          if (txt === 'consol_no' || txt.includes('consol_no') || fld.toLowerCase().includes('consol')) {
+            if (!consolField || txt === 'consol_no') consolField = fld;
+          }
+        }
+      }
+
+      const bodyContainer =
+        rootEl.querySelector('.datagrid-view2 .datagrid-body') ||
+        rootEl.querySelector('.datagrid-body') ||
+        rootEl;
+
+      const rawRows = Array.from(bodyContainer.querySelectorAll('tr.datagrid-row, tbody tr')).filter((tr) => {
+        if (tr.querySelector('th')) return false;
+        if (tr.querySelector('table')) return false; // leaf rows only
+        if (tr.closest('.datagrid-header')) return false;
+        const txt = normalizeText(tr.innerText || tr.textContent);
+        return txt.length > 0;
+      });
+
+      if (rawRows.length === 0) return null;
+
+      let foundConsol = '';
+      const rawEntries = [];
+      for (const tr of rawRows) {
+        const { consol, jobCode, directUrl } = extractCodeFromRow(tr, jobField, consolField);
+        if (!foundConsol && consol) foundConsol = consol;
+        if (jobCode) {
+          rawEntries.push({ jobCode, tr, directUrl });
+        }
+      }
+
+      return finalizeEntries(foundConsol, rawEntries);
+    };
+
+    const getHeaderText = (rootEl) => {
+      const headers = Array.from(rootEl.querySelectorAll('.datagrid-header, thead'));
+      return normalizeText(headers.map((h) => h.innerText || h.textContent || '').join(' '));
+    };
+
+    const isSubgridHeader = (hTxt) => {
+      if (hTxt.includes('booking_etd') || hTxt.includes('consol pod')) return false;
+      return (
+        hTxt.includes('job no') &&
+        (hTxt.includes('consol') || hTxt.includes('shipper_ref') || hTxt.includes('cus_no') || hTxt.includes('node'))
+      );
+    };
+
+    // Strategy 1: Try ALL matching EasyUI subgrid views across all docs (prioritize actually visible views with rect > 0)
+    const candidateViews = [];
+    for (const d of allDocs) {
+      const views = Array.from(d.querySelectorAll('.datagrid-view, .datagrid-wrap'));
+      for (const v of views) {
+        const hTxt = getHeaderText(v);
+        if (isSubgridHeader(hTxt)) {
+          candidateViews.push(v);
+        }
+      }
+    }
+    const innermostViews = candidateViews.filter((v) => !candidateViews.some((o) => o !== v && v.contains(o)));
+    const orderedViews = [...innermostViews].sort((a, b) => (isVisible(b) ? 1 : 0) - (isVisible(a) ? 1 : 0));
+    for (const v of orderedViews) {
+      const res = tryExtractFromRoot(v);
+      if (res && (res.jobCodes.length > 0 || res.consol)) return res;
+    }
+
+    // Strategy 2: Try ALL .datagrid-row-detail containers (including any iframe inside them)
+    for (const d of allDocs) {
+      const details = Array.from(d.querySelectorAll('.datagrid-row-detail')).sort(
+        (a, b) => (isVisible(b) ? 1 : 0) - (isVisible(a) ? 1 : 0)
+      );
+      for (const det of details) {
+        const fr = det.querySelector('iframe, frame');
+        if (fr) {
           try {
-            directUrl = new URL(a.getAttribute('href'), tr.ownerDocument.location.href).href;
+            if (fr.contentDocument && fr.contentDocument.body) {
+              const res = tryExtractFromRoot(fr.contentDocument.querySelector('.datagrid-view') || fr.contentDocument.body);
+              if (res && (res.jobCodes.length > 0 || res.consol)) return res;
+            }
           } catch {}
         }
-        rawEntries.push({ jobCode, tr, directUrl });
+        const res = tryExtractFromRoot(det.querySelector('.datagrid-view') || det);
+        if (res && (res.jobCodes.length > 0 || res.consol)) return res;
       }
     }
 
-    if (rawEntries.length === 0 && !foundConsol) return null;
-
-    // Reverse order: take from LAST row to FIRST row as requested by user & tag DOM rows for double-click opening
-    const reversedUnique = [];
-    const reversedItems = [];
-    const seenCodes = new Set();
-    for (let i = rawEntries.length - 1; i >= 0; i--) {
-      const entry = rawEntries[i];
-      if (!seenCodes.has(entry.jobCode)) {
-        const seq = reversedItems.length;
-        seenCodes.add(entry.jobCode);
-        reversedUnique.push(entry.jobCode);
-        entry.tr.setAttribute('data-kb-kml-job', entry.jobCode);
-        entry.tr.setAttribute('data-kb-kml-seq', String(seq));
-        reversedItems.push({
-          seq,
-          jobCode: entry.jobCode,
-          directUrl: entry.directUrl || ''
-        });
+    // Strategy 3: Direct leaf-TR scan across ALL accessible docs for rows containing a Consol code (KML00...)
+    let directConsol = '';
+    const directEntries = [];
+    for (const d of allDocs) {
+      const allTrs = Array.from(d.querySelectorAll('tr')).filter((tr) => {
+        if (!isVisible(tr)) return false;
+        if (tr.querySelector('th') || tr.querySelector('table')) return false;
+        if (tr.closest('.datagrid-header')) return false;
+        const txt = String(tr.innerText || tr.textContent || '');
+        return /\\bKML00[A-Z0-9]+\\b/i.test(txt);
+      });
+      for (const tr of allTrs) {
+        const { consol, jobCode, directUrl } = extractCodeFromRow(tr, null, null);
+        if (!directConsol && consol) directConsol = consol;
+        if (jobCode) {
+          directEntries.push({ jobCode, tr, directUrl });
+        }
       }
+      if (directEntries.length > 0 || directConsol) break;
     }
 
-    return {
-      consol: foundConsol,
-      jobCodes: reversedUnique,
-      items: reversedItems
-    };
+    return finalizeEntries(directConsol, directEntries);
+  }
+
+  function getSubgridDiagnostic() {
+    const docs = getAllDocs();
+    let detailCount = 0;
+    let kml00Count = 0;
+    let frameCount = 0;
+    let blockedFrames = 0;
+    const frameSrcs = [];
+    for (const d of docs) {
+      detailCount += d.querySelectorAll('.datagrid-row-detail').length;
+      const bodyTxt = String((d.body && d.body.innerText) || '');
+      if (/\\bKML00[A-Z0-9]+\\b/i.test(bodyTxt)) kml00Count++;
+      for (const fr of d.querySelectorAll('iframe, frame')) {
+        frameCount++;
+        const src = fr.getAttribute('src') || '';
+        if (src) frameSrcs.push(src.slice(0, 60));
+        try {
+          if (!fr.contentDocument) blockedFrames++;
+        } catch {
+          blockedFrames++;
+        }
+      }
+    }
+    return 'docs=' + docs.length + ', details=' + detailCount + ', kml00Docs=' + kml00Count + ', frames=' + frameCount + ' (blocked=' + blockedFrames + ')' + (frameSrcs.length ? ', srcs=' + frameSrcs.slice(0, 3).join('|') : '');
   }
 
   // ==================== JOB DETAIL SCRAPER (/biz_shipment/edit/*) ====================
@@ -3652,10 +3692,11 @@ const KML_LOADER_JS = `(() => {
       }
 
       if (!extracted || (extracted.jobCodes.length === 0 && !extracted.consol)) {
-        updateHud('Không đọc được chi tiết Job Code / Consol từ KML.', 100, false);
+        const diag = getSubgridDiagnostic();
+        updateHud('Không đọc được chi tiết Job Code / Consol từ KML (' + diag + ').', 100, false);
         return {
           ok: false,
-          error: 'Đã bấm dấu (+) nhưng chưa đọc được cột Job No / Consol trên KML. Hãy kiểm tra lại bảng chi tiết.'
+          error: 'Đã bấm dấu (+) nhưng chưa đọc được cột Job No / Consol trên KML [' + diag + '].'
         };
       }
 
