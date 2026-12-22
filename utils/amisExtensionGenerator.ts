@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.2.0';
+export const AMIS_EXTENSION_VERSION = '1.3.0';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 
 export interface AmisVoucherLinePayload {
@@ -805,27 +805,88 @@ const AMIS_FILLER_JS = `(() => {
   // ==================== AMIS DOM LOCATORS ====================
   function findButtonByText(exactTexts, root = document) {
     const targets = exactTexts.map((t) => normalizeText(t).replace(/^\\+\\s*/, ''));
-    const candidates = Array.from(root.querySelectorAll('button, [role="button"], .ms-button, .btn, [class*="btn"]'));
-    for (const el of candidates) {
-      if (!isVisible(el)) continue;
+    const candidates = Array.from(
+      root.querySelectorAll('button, [role="button"], .ms-button, .btn, [class*="btn"], a')
+    ).filter((el) => {
+      if (!isVisible(el)) return false;
       const rawTxt = normalizeText(el.innerText || el.textContent);
       const cleanTxt = rawTxt.replace(/^\\+\\s*/, '');
-      if (targets.includes(rawTxt) || targets.includes(cleanTxt)) {
-        return el;
+      return targets.includes(rawTxt) || targets.includes(cleanTxt);
+    });
+    if (candidates.length === 0) return null;
+
+    // Prefer the innermost clickable element (e.g. inner <button> over outer wrapper <div>)
+    const innermost = candidates.filter((el) => !candidates.some((other) => other !== el && el.contains(other)));
+    const pool = innermost.length > 0 ? innermost : candidates;
+    pool.sort((a, b) => {
+      const aBtn = a.tagName === 'BUTTON' ? 0 : 1;
+      const bBtn = b.tagName === 'BUTTON' ? 0 : 1;
+      if (aBtn !== bBtn) return aBtn - bBtn;
+      return a.getBoundingClientRect().width - b.getBoundingClientRect().width;
+    });
+    return pool[0];
+  }
+
+  function findVoucherRoot() {
+    // Only match the actual editable "Chứng từ bán hàng" form (never the SAVoucher list page's read-only "Chi tiết" preview)
+    const titles = Array.from(document.querySelectorAll('h1, h2, h3, .title, .header-title, .popup-title, div, span')).filter((el) => {
+      if (!isVisible(el) || el.children.length > 2) return false;
+      const t = normalizeText(el.textContent);
+      return t.startsWith('chứng từ bán hàng');
+    });
+
+    for (let i = titles.length - 1; i >= 0; i--) {
+      let cur = titles[i].parentElement;
+      for (let depth = 0; depth < 16 && cur && cur !== document.body; depth++) {
+        const hasEditableGridControls = Boolean(
+          findButtonByText(['+ thêm dòng', 'thêm dòng', 'thêm ghi chú', '+ thêm ghi chú'], cur)
+        );
+        if (hasEditableGridControls) {
+          return cur;
+        }
+        cur = cur.parentElement;
       }
+    }
+
+    // Secondary check: visible editable toolbar buttons "+ Thêm dòng" & "Thêm ghi chú" on screen
+    const hasAddRow = Boolean(findButtonByText(['+ thêm dòng', 'thêm dòng'], document));
+    const hasAddNote = Boolean(findButtonByText(['thêm ghi chú', '+ thêm ghi chú'], document));
+    if (hasAddRow && hasAddNote) {
+      return document.body;
     }
     return null;
   }
 
   function isVoucherFormOpen() {
-    const headers = Array.from(document.querySelectorAll('h1, h2, h3, .title, .header-title, .popup-title, div, span'));
-    const hasTitle = headers.some((el) => {
-      if (!isVisible(el) || el.children.length > 2) return false;
-      const t = normalizeText(el.textContent);
-      return t.startsWith('chứng từ bán hàng');
+    return Boolean(findVoucherRoot());
+  }
+
+  function findAddVoucherButton() {
+    // Specifically target the green "Thêm" button in the SAVoucher toolbar (not sidebar "+ Thêm nhanh", not "Thêm bằng AI", not the split dropdown arrow)
+    const candidates = Array.from(document.querySelectorAll('button, [role="button"], .ms-button')).filter((el) => {
+      if (!isVisible(el)) return false;
+      // Exclude left navigation sidebar
+      if (el.closest('nav, aside, [class*="sidebar"], [class*="menu-container"], [class*="left-menu"]')) return false;
+      const rawTxt = normalizeText(el.innerText || el.textContent);
+      return rawTxt === 'thêm';
     });
-    if (hasTitle) return true;
-    return Boolean(findItemsTable());
+    if (candidates.length === 0) return null;
+
+    // Pick innermost <button> (never outer split-button wrapper)
+    const innermost = candidates.filter((el) => !candidates.some((other) => other !== el && el.contains(other)));
+    const pool = innermost.length > 0 ? innermost : candidates;
+    pool.sort((a, b) => {
+      const aBtn = a.tagName === 'BUTTON' ? 0 : 1;
+      const bBtn = b.tagName === 'BUTTON' ? 0 : 1;
+      if (aBtn !== bBtn) return aBtn - bBtn;
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      // Prefer the toolbar button near the top-right (above the voucher list table)
+      const aScore = (ra.top < 280 && ra.left > 240 ? 0 : 1000) + ra.width;
+      const bScore = (rb.top < 280 && rb.left > 240 ? 0 : 1000) + rb.width;
+      return aScore - bScore;
+    });
+    return pool[0];
   }
 
   function findInputByLabel(labelText, root = document) {
@@ -905,21 +966,35 @@ const AMIS_FILLER_JS = `(() => {
     return !codeVal && !nameVal;
   }
 
-  function findItemsTable() {
-    const tables = Array.from(document.querySelectorAll('table')).filter(isVisible);
+  function findItemsTable(root = document) {
+    const searchRoot = root || findVoucherRoot() || document;
+    const tables = Array.from(searchRoot.querySelectorAll('table')).filter(isVisible);
+    const matched = [];
     for (const table of tables) {
-      const ths = Array.from(table.querySelectorAll('thead th, tr th')).map((th) => normalizeText(th.innerText || th.textContent));
+      const ths = Array.from(table.querySelectorAll('thead th, tr th'))
+        .filter(isVisible)
+        .map((th) => normalizeText(th.innerText || th.textContent));
       if (ths.some((t) => t.includes('mã hàng')) && ths.some((t) => t.includes('tên hàng') || t.includes('đơn giá'))) {
-        return table;
+        matched.push(table);
       }
     }
-    return null;
+    if (matched.length === 0) return null;
+    // Prefer the last matching table in DOM order (topmost active voucher form overlay, not background list preview)
+    return matched[matched.length - 1];
   }
 
   function getColumnMap(table) {
-    const headerRow = table.querySelector('thead tr') || table.querySelector('tr');
+    const allHeaderRows = Array.from(table.querySelectorAll('thead tr, tr'));
+    const headerRow =
+      allHeaderRows.find((tr) => {
+        if (!isVisible(tr)) return false;
+        const txt = normalizeText(tr.innerText || tr.textContent);
+        return txt.includes('mã hàng') && (txt.includes('đơn giá') || txt.includes('tên hàng'));
+      }) || table.querySelector('thead tr') || table.querySelector('tr');
     if (!headerRow) return { ths: {} };
-    const ths = Array.from(headerRow.querySelectorAll('th'));
+
+    // Use VISIBLE <th> elements so hidden columns never shift cell indices
+    const visibleThs = Array.from(headerRow.querySelectorAll('th')).filter(isVisible);
     const map = { ths: {} };
 
     const assignCol = (key, idx, th, isExact) => {
@@ -929,7 +1004,7 @@ const AMIS_FILLER_JS = `(() => {
       }
     };
 
-    ths.forEach((th, idx) => {
+    visibleThs.forEach((th, idx) => {
       const t = normalizeText(th.innerText || th.textContent);
       if (t === 'mã hàng' || t.includes('mã hàng')) {
         assignCol('itemCode', idx, th, t === 'mã hàng');
@@ -955,27 +1030,34 @@ const AMIS_FILLER_JS = `(() => {
 
   function resolveCell(row, colIndex, headerTh) {
     if (!row) return null;
-    const tds = Array.from(row.querySelectorAll('td'));
-    let cell = colIndex !== undefined && colIndex >= 0 ? tds[colIndex] : null;
-    // Verify horizontal alignment with header <th> when available so we always hit the exact column
+    const visibleTds = Array.from(row.querySelectorAll('td')).filter(isVisible);
+    const fallbackCell = colIndex !== undefined && colIndex >= 0 ? visibleTds[colIndex] || row.querySelectorAll('td')[colIndex] : null;
+
     if (headerTh && isVisible(headerTh)) {
       const thRect = headerTh.getBoundingClientRect();
-      const thCenter = (thRect.left + thRect.right) / 2;
-      const cellAligned = (() => {
-        if (!cell || !isVisible(cell)) return false;
-        const cr = cell.getBoundingClientRect();
-        return thCenter >= cr.left - 8 && thCenter <= cr.right + 8;
-      })();
-      if (!cellAligned) {
-        const matchedTd = tds.find((td) => {
-          if (!isVisible(td)) return false;
+      if (thRect.width > 0) {
+        const thSticky = window.getComputedStyle(headerTh).position === 'sticky';
+        // 1) Exact left + width alignment with the visible header <th>
+        const exactMatch = visibleTds.find((td) => {
           const r = td.getBoundingClientRect();
+          const tdSticky = window.getComputedStyle(td).position === 'sticky';
+          if (thSticky !== tdSticky) return false;
+          return Math.abs(r.left - thRect.left) <= 10 && Math.abs(r.width - thRect.width) <= 10;
+        });
+        if (exactMatch) return exactMatch;
+
+        // 2) Center alignment fallback (matching sticky status)
+        const thCenter = (thRect.left + thRect.right) / 2;
+        const centerMatch = visibleTds.find((td) => {
+          const r = td.getBoundingClientRect();
+          const tdSticky = window.getComputedStyle(td).position === 'sticky';
+          if (thSticky !== tdSticky) return false;
           return thCenter >= r.left - 4 && thCenter <= r.right + 4;
         });
-        if (matchedTd) cell = matchedTd;
+        if (centerMatch) return centerMatch;
       }
     }
-    return cell;
+    return fallbackCell;
   }
 
   function getDataRows(table) {
@@ -992,19 +1074,24 @@ const AMIS_FILLER_JS = `(() => {
   }
 
   async function activateCellInput(row, colIndex, headerTh) {
+    // Scroll header column into view first so header <th> and body <td> share identical horizontal coordinates
+    if (headerTh && isVisible(headerTh)) {
+      headerTh.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
+      await sleep(40);
+    }
     const cell = resolveCell(row, colIndex, headerTh);
     if (!cell) return null;
 
     cell.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
     await sleep(60);
-    clickElement(cell);
-    await sleep(140);
+    clickElement(cell, true);
+    await sleep(150);
 
-    let input = cell.querySelector('input:not([type="hidden"]), textarea');
+    let input = cell.querySelector('input:not([type="hidden"]):not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly])');
     if (!input) {
       cell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
-      await sleep(160);
-      input = cell.querySelector('input:not([type="hidden"]), textarea');
+      await sleep(170);
+      input = cell.querySelector('input:not([type="hidden"]):not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly])');
     }
     // Strictly ensure activeElement belongs to THIS cell so we never type into the wrong column
     if (
@@ -1044,27 +1131,38 @@ const AMIS_FILLER_JS = `(() => {
       // Step 1: Open Add Voucher form if not open
       if (!isVoucherFormOpen()) {
         if (payload.autoClickAdd) {
-          updateHud('Đang bấm nút "Thêm" để mở Chứng từ bán hàng...', 12, totalText, true);
-          const addBtn = findButtonByText(['thêm']);
+          updateHud('Đang bấm nút "Thêm" trên danh sách Bán hàng...', 12, totalText, true);
+          const addBtn = findAddVoucherButton();
           if (!addBtn) {
             updateHud('Không tìm thấy nút "Thêm". Hãy mở trang Bán hàng (SAVoucher) hoặc tự bấm Thêm rồi bấm "Điền lại".', 100, totalText, false);
             return;
           }
-          clickElement(addBtn);
+          clickElement(addBtn, true);
           let opened = false;
-          for (let i = 0; i < 30; i++) {
+          for (let i = 0; i < 32; i++) {
             if (stopRequested) return;
             await sleep(400);
             if (isVoucherFormOpen()) {
               opened = true;
               break;
             }
+            // If clicking the split button opened a dropdown menu instead of directly opening the form, pick "Chứng từ bán hàng"
+            if (i === 3) {
+              const menuChoice = Array.from(document.querySelectorAll('li, .ms-dropdown-item, [role="menuitem"], div')).find((el) => {
+                if (!isVisible(el) || el.children.length > 3) return false;
+                const t = normalizeText(el.innerText || el.textContent);
+                return t === 'chứng từ bán hàng' || t === 'bán hàng hóa, dịch vụ trong nước';
+              });
+              if (menuChoice) {
+                clickElement(menuChoice, true);
+              }
+            }
           }
           if (!opened) {
-            updateHud('Chờ form Chứng từ bán hàng quá lâu. Hãy mở form rồi bấm "Điền lại".', 100, totalText, false);
+            updateHud('Chờ form Chứng từ bán hàng quá lâu. Hãy bấm nút Thêm thủ công rồi bấm "Điền lại".', 100, totalText, false);
             return;
           }
-          await sleep(700);
+          await sleep(800);
         } else {
           updateHud('Vui lòng bấm "Thêm" mở Chứng từ bán hàng rồi bấm "Điền lại".', 100, totalText, false);
           return;
@@ -1072,15 +1170,16 @@ const AMIS_FILLER_JS = `(() => {
       }
 
       if (stopRequested) return;
+      const voucherRoot = findVoucherRoot() || document;
 
       // Step 2: Fill Mã khách hàng FIRST & wait for AMIS to auto-fill Tên KH and Diễn giải
       if (payload.customerCode) {
         updateHud('Đang chọn Mã khách hàng: ' + payload.customerCode + '...', 22, totalText, true);
-        const custInput = findInputByLabel('Mã khách hàng');
+        const custInput = findInputByLabel('Mã khách hàng', voucherRoot);
         if (custInput) {
           await selectFromCombobox(custInput, payload.customerCode, 650);
           // Poll up to 3.2s until AMIS auto-populates Diễn giải ("Bán hàng CÔNG TY ...")
-          const descCheck = findInputByLabel('Diễn giải');
+          const descCheck = findInputByLabel('Diễn giải', voucherRoot);
           for (let i = 0; i < 16; i++) {
             await sleep(200);
             const val = descCheck ? String(descCheck.value || '').trim() : '';
@@ -1098,7 +1197,7 @@ const AMIS_FILLER_JS = `(() => {
       const billSuffixCode = String(payload.billCode || payload.projectCode || '').trim();
       if (billSuffixCode || payload.description) {
         updateHud('Đang nối BILL vào Diễn giải...', 32, totalText, true);
-        const descInput = findInputByLabel('Diễn giải');
+        const descInput = findInputByLabel('Diễn giải', voucherRoot);
         if (descInput) {
           const buildDesc = (baseText) => {
             const cur = String(baseText || '').trim();
@@ -1117,7 +1216,7 @@ const AMIS_FILLER_JS = `(() => {
           const finalDesc = buildDesc(descInput.value);
           await typeAndCommitText(descInput, finalDesc);
 
-          // Re-verify twice (350ms & 700ms) in case AMIS finishes a delayed customer auto-fill
+          // Re-verify twice in case AMIS finishes a delayed customer auto-fill
           for (const waitCheck of [350, 450]) {
             await sleep(waitCheck);
             if (billSuffixCode && !String(descInput.value || '').toUpperCase().includes(billSuffixCode.toUpperCase())) {
@@ -1130,61 +1229,84 @@ const AMIS_FILLER_JS = `(() => {
       // Step 4: Optional Voucher Date override
       if (payload.voucherDate) {
         updateHud('Đang cập nhật Ngày chứng từ: ' + payload.voucherDate + '...', 38, totalText, true);
-        const accountingDateInput = findInputByLabel('Ngày hạch toán');
+        const accountingDateInput = findInputByLabel('Ngày hạch toán', voucherRoot);
         if (accountingDateInput) await typeAndCommitText(accountingDateInput, payload.voucherDate);
-        const voucherDateInput = findInputByLabel('Ngày chứng từ');
+        const voucherDateInput = findInputByLabel('Ngày chứng từ', voucherRoot);
         if (voucherDateInput) await typeAndCommitText(voucherDateInput, payload.voucherDate);
       }
 
       if (stopRequested) return;
 
-      // Step 5: Locate Hàng tiền table
-      const table = findItemsTable();
+      // Step 5: Locate Hàng tiền table strictly inside the active Chứng từ bán hàng form
+      const table = findItemsTable(voucherRoot);
       if (!table) {
         updateHud('Không tìm thấy bảng Hàng tiền trên form AMIS.', 100, totalText, false);
         return;
       }
 
       const colMap = getColumnMap(table);
-      const addNoteBtn = () => findButtonByText(['thêm ghi chú', '+ thêm ghi chú']);
-      const addRowBtn = () => findButtonByText(['+ thêm dòng', 'thêm dòng']);
+      const addNoteBtn = () => findButtonByText(['thêm ghi chú', '+ thêm ghi chú'], voucherRoot);
+      const addRowBtn = () => findButtonByText(['+ thêm dòng', 'thêm dòng'], voucherRoot);
 
       async function insertNoteRow(noteText) {
         const btn = addNoteBtn();
         if (!btn) return null;
-        const prevCount = getDataRows(table).length;
-        clickElement(btn);
+        const beforeRows = new Set(getDataRows(table));
+        clickElement(btn, true);
+
+        const prevCount = beforeRows.size;
         let noteRow = null;
-        for (let w = 0; w < 10; w++) {
-          await sleep(120);
+        for (let w = 0; w < 14; w++) {
+          await sleep(130);
           const rowsNow = getDataRows(table);
           if (rowsNow.length > prevCount) {
-            noteRow = rowsNow[rowsNow.length - 1];
+            // Prefer the row AMIS just focused, or a newly added row with empty '#' column
+            noteRow =
+              rowsNow.find((tr) => document.activeElement && tr.contains(document.activeElement) && normalizeText(tr.querySelectorAll('td')[0]?.innerText || '') === '') ||
+              rowsNow.find((tr) => !beforeRows.has(tr) && normalizeText(tr.querySelectorAll('td')[0]?.innerText || '') === '') ||
+              rowsNow.find((tr) => !beforeRows.has(tr)) ||
+              rowsNow[rowsNow.length - 1];
             break;
           }
         }
-        await sleep(200);
+        await sleep(220);
 
-        let activeInput = null;
+        if (!noteRow) {
+          const rowsNow = getDataRows(table);
+          noteRow =
+            rowsNow.find((tr) => document.activeElement && tr.contains(document.activeElement)) ||
+            rowsNow.find((tr) => normalizeText(tr.querySelectorAll('td')[0]?.innerText || '') === '') ||
+            rowsNow[rowsNow.length - 1];
+        }
+
+        let noteInput = null;
         if (
+          noteRow &&
           document.activeElement &&
-          (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA') &&
-          table.contains(document.activeElement)
+          noteRow.contains(document.activeElement) &&
+          (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')
         ) {
-          activeInput = document.activeElement;
+          noteInput = document.activeElement;
+        }
+        if (!noteInput && noteRow) {
+          noteInput = noteRow.querySelector('input:not([type="hidden"]):not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly])');
+        }
+        if (!noteInput && noteRow) {
+          noteInput = await activateCellInput(noteRow, colMap.itemName ?? 2, colMap.ths?.itemName);
         }
 
-        if (!activeInput) {
-          const rows = getDataRows(table);
-          noteRow = noteRow || rows[rows.length - 1] || rows[0];
-          if (noteRow) {
-            activeInput = await activateCellInput(noteRow, colMap.itemName ?? 2, colMap.ths?.itemName);
+        if (noteInput) {
+          await typeAndCommitText(noteInput, noteText);
+          await sleep(180);
+          // Verify text actually stuck in the note row; retry once if needed
+          const rowTextNow = normalizeText(noteRow ? (noteRow.innerText || noteInput.value) : noteInput.value);
+          if (!rowTextNow.includes(normalizeText(noteText)) && noteRow) {
+            const retryInput = await activateCellInput(noteRow, colMap.itemName ?? 2, colMap.ths?.itemName);
+            if (retryInput) {
+              await typeAndCommitText(retryInput, noteText);
+              await sleep(160);
+            }
           }
-        }
-
-        if (activeInput) {
-          await typeAndCommitText(activeInput, noteText);
-          await sleep(160);
         }
         return noteRow;
       }
@@ -1195,16 +1317,18 @@ const AMIS_FILLER_JS = `(() => {
         updateHud('Đang bấm "Thêm ghi chú" và điền: ' + payload.topNote, 46, totalText, true);
         const noteRow = await insertNoteRow(payload.topNote);
         if (payload.clearExistingRows) {
-          await sleep(220);
+          await sleep(240);
           const rowsAfterNote = getDataRows(table);
           const noteNorm = normalizeText(payload.topNote);
           let noteIdx = noteRow ? rowsAfterNote.indexOf(noteRow) : -1;
           if (noteIdx === -1) {
             noteIdx = rowsAfterNote.findIndex((tr) => normalizeText(tr.innerText).includes(noteNorm));
           }
-          // Delete any blank fee row(s) above the newly inserted B/L note row
+          // Delete any blank fee row(s) ABOVE the newly inserted B/L note row (never delete the note row itself)
           for (let rIdx = noteIdx - 1; rIdx >= 0; rIdx--) {
             const candidate = rowsAfterNote[rIdx];
+            const candTxt = normalizeText(candidate.innerText);
+            if (candTxt.includes(noteNorm)) continue;
             if (isBlankFeeRow(candidate, colMap)) {
               deleteRowByTrashIcon(candidate);
               await sleep(240);
@@ -1212,9 +1336,9 @@ const AMIS_FILLER_JS = `(() => {
           }
         }
       } else if (payload.clearExistingRows) {
-        const clearBtn = findButtonByText(['xóa hết dòng']);
+        const clearBtn = findButtonByText(['xóa hết dòng'], voucherRoot);
         if (clearBtn) {
-          clickElement(clearBtn);
+          clickElement(clearBtn, true);
           await confirmPopupIfPresent();
           await sleep(250);
         }
@@ -1240,7 +1364,7 @@ const AMIS_FILLER_JS = `(() => {
           const prevCount = currentRows.length;
           const btn = addRowBtn();
           if (btn) {
-            clickElement(btn);
+            clickElement(btn, true);
             for (let w = 0; w < 12; w++) {
               await sleep(120);
               const updatedRows = getDataRows(table);
