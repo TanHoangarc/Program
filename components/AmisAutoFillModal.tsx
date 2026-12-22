@@ -388,7 +388,7 @@ export const AmisAutoFillModal: React.FC<AmisAutoFillModalProps> = ({
                       Đã có bản cập nhật Extension v{AMIS_EXTENSION_VERSION} (đang dùng v{extensionVersion})
                     </p>
                     <p className="text-blue-800/90">
-                      Bản mới chỉ nhập/tạo <strong>Công trình</strong> ở dòng phí đầu tiên và bỏ qua nhập lại ở các dòng tiếp theo giúp chạy nhanh hơn. Tải lại ZIP giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions.
+                      Bản mới hỗ trợ <strong>Load dữ liệu KML</strong> đầy đủ (Consol, Job Code, Container 20&apos;/40&apos; và VND Sell từ Billing POD). Tải lại ZIP giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions.
                     </p>
                   </div>
                   <button

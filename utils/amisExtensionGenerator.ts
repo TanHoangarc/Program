@@ -1,7 +1,8 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.4.1';
+export const AMIS_EXTENSION_VERSION = '1.6.0';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
+export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 
 export interface AmisVoucherLinePayload {
   itemCode: string;
@@ -31,22 +32,24 @@ export interface AmisVoucherPayload {
 
 const MANIFEST_JSON = `{
   "manifest_version": 3,
-  "name": "Kimberry → MISA AMIS Auto-Fill",
+  "name": "Kimberry → MISA AMIS & KML Auto-Fill",
   "version": "${AMIS_EXTENSION_VERSION}",
-  "description": "Tự động lấy dữ liệu từ Debit Note (Kimberry) và điền vào Chứng từ bán hàng trên MISA AMIS Kế toán (actapp.misa.vn).",
+  "description": "Tiện ích nội bộ Kimberry: tự động điền Chứng từ bán hàng MISA AMIS (actapp.misa.vn) và tải Consol / Job Code từ System KML (kml.kimberryline.com).",
   "permissions": [
     "tabs",
     "storage",
     "scripting"
   ],
   "host_permissions": [
-    "https://actapp.misa.vn/*"
+    "https://actapp.misa.vn/*",
+    "http://kml.kimberryline.com/*",
+    "https://kml.kimberryline.com/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Kimberry → MISA AMIS Auto-Fill",
+    "default_title": "Kimberry → MISA AMIS & KML",
     "default_popup": "popup.html"
   },
   "content_scripts": [
@@ -61,10 +64,23 @@ const MANIFEST_JSON = `{
     },
     {
       "matches": [
+        "http://kml.kimberryline.com/*",
+        "https://kml.kimberryline.com/*"
+      ],
+      "js": [
+        "kml_loader.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
         "<all_urls>"
       ],
       "exclude_matches": [
-        "https://actapp.misa.vn/*"
+        "https://actapp.misa.vn/*",
+        "http://kml.kimberryline.com/*",
+        "https://kml.kimberryline.com/*"
       ],
       "js": [
         "bridge.js"
@@ -77,6 +93,7 @@ const MANIFEST_JSON = `{
 
 const BACKGROUND_JS = `const AMIS_ORIGIN = 'https://actapp.misa.vn';
 const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
+const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -293,6 +310,386 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     })();
     return true;
   }
+
+  async function sendKmlMessage(tabId, msg, maxAttempts = 6) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await chrome.tabs.sendMessage(tabId, msg);
+        if (res) return res;
+      } catch {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId },
+            files: ['kml_loader.js']
+          });
+        } catch {}
+      }
+      await sleep(500);
+    }
+    return null;
+  }
+
+  async function resolveKmlJobEditUrls(desktopTabId) {
+    try {
+      const execResults = await chrome.scripting.executeScript({
+        target: { tabId: desktopTabId, allFrames: true },
+        world: 'MAIN',
+        func: () => {
+          const rows = Array.from(document.querySelectorAll('tr[data-kb-kml-job][data-kb-kml-seq]'));
+          if (rows.length === 0) return [];
+          rows.sort((a, b) => Number(a.getAttribute('data-kb-kml-seq')) - Number(b.getAttribute('data-kb-kml-seq')));
+
+          const $ = window.jQuery || window.$ || null;
+          const out = [];
+
+          for (const tr of rows) {
+            const jobCode = tr.getAttribute('data-kb-kml-job') || '';
+            const seq = Number(tr.getAttribute('data-kb-kml-seq') || '0');
+            let editUrl = '';
+
+            // 1) Direct anchor or inline onclick URL
+            try {
+              const anchor = tr.querySelector('a[href*="biz_shipment/edit"]');
+              if (anchor && anchor.getAttribute('href')) {
+                editUrl = new URL(anchor.getAttribute('href'), location.href).href;
+              }
+              if (!editUrl) {
+                const html = tr.innerHTML || '';
+                const m = html.match(/(\\/?biz_shipment\\/edit\\/\\d+)/i);
+                if (m && m[1]) {
+                  editUrl = new URL(m[1].startsWith('/') ? m[1] : '/' + m[1], location.href).href;
+                }
+              }
+            } catch {}
+
+            // 2) Capture exact URL from KML's own onDblClickRow by temporarily intercepting window.open
+            if (!editUrl) {
+              let captured = '';
+              const origWinOpen = window.open;
+              let origTopOpen = null;
+              let hookedTop = false;
+              try {
+                window.open = function (url) {
+                  if (url) captured = String(url);
+                  return null;
+                };
+                try {
+                  if (window.top && window.top !== window) {
+                    origTopOpen = window.top.open;
+                    window.top.open = function (url) {
+                      if (url) captured = String(url);
+                      return null;
+                    };
+                    hookedTop = true;
+                  }
+                } catch {}
+
+                const targetCell = tr.querySelector('td[field]') || tr.querySelector('td') || tr;
+                if ($) {
+                  try {
+                    $(targetCell).trigger('dblclick');
+                  } catch {}
+                  if (!captured) {
+                    try {
+                      $(tr).trigger('dblclick');
+                    } catch {}
+                  }
+                }
+                if (!captured) {
+                  try {
+                    targetCell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
+                  } catch {}
+                }
+              } finally {
+                window.open = origWinOpen;
+                if (hookedTop) {
+                  try {
+                    window.top.open = origTopOpen;
+                  } catch {}
+                }
+              }
+
+              if (captured) {
+                try {
+                  editUrl = new URL(captured, location.href).href;
+                } catch {
+                  editUrl = captured;
+                }
+              }
+            }
+
+            // 3) EasyUI datagrid getRows fallback for shipment id
+            if (!editUrl && $) {
+              try {
+                const dgView = tr.closest('.datagrid-view');
+                const rowIdx = Number(tr.getAttribute('datagrid-row-index'));
+                if (dgView && !isNaN(rowIdx)) {
+                  const tableF = dgView.querySelector('table.datagrid-f');
+                  if (tableF) {
+                    const dataRows = $(tableF).datagrid('getRows');
+                    const rData = Array.isArray(dataRows) ? dataRows[rowIdx] : null;
+                    const idVal = rData && (rData.id || rData.shipment_id || rData.biz_shipment_id || rData.ship_id);
+                    if (idVal && /^\\d+$/.test(String(idVal).trim())) {
+                      editUrl = new URL('/biz_shipment/edit/' + String(idVal).trim(), location.href).href;
+                    }
+                  }
+                }
+              } catch {}
+            }
+
+            out.push({ seq, jobCode, editUrl });
+          }
+
+          return out;
+        }
+      });
+
+      const merged = [];
+      for (const item of execResults || []) {
+        if (item && Array.isArray(item.result) && item.result.length > 0) {
+          merged.push(...item.result);
+        }
+      }
+      merged.sort((a, b) => a.seq - b.seq);
+      return merged;
+    } catch {
+      return [];
+    }
+  }
+
+  async function waitForNewKmlTab(beforeTabIds, timeoutMs = 5500) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const tabs = await chrome.tabs.query({
+        url: ['http://kml.kimberryline.com/*', 'https://kml.kimberryline.com/*']
+      });
+      const created = tabs.find((t) => t.id !== undefined && !beforeTabIds.has(t.id));
+      if (created) return created;
+      await sleep(250);
+    }
+    return null;
+  }
+
+  if (message.type === 'KIMBERRY_FETCH_KML_BOOKING') {
+    (async () => {
+      const originTabId = _sender && _sender.tab ? _sender.tab.id : null;
+      const originWindowId = _sender && _sender.tab ? _sender.tab.windowId : null;
+      const requestId = message.requestId || '';
+
+      const notifyProgress = (text) => {
+        if (originTabId !== null && originTabId !== undefined) {
+          chrome.tabs
+            .sendMessage(originTabId, {
+              type: 'KIMBERRY_KML_PROGRESS',
+              requestId,
+              text
+            })
+            .catch(() => {});
+        }
+      };
+
+      const switchBackToKimberry = async () => {
+        try {
+          if (originWindowId !== undefined && originWindowId !== null) {
+            await chrome.windows.update(originWindowId, { focused: true }).catch(() => {});
+          }
+          if (originTabId !== undefined && originTabId !== null) {
+            await chrome.tabs.update(originTabId, { active: true }).catch(() => {});
+          }
+        } catch {}
+      };
+
+      try {
+        const booking = String(message.booking || '').trim();
+        if (!booking) {
+          sendResponse({ ok: false, error: 'Chưa có số Booking để tìm trên KML.' });
+          return;
+        }
+
+        const kmlTabs = await chrome.tabs.query({
+          url: ['http://kml.kimberryline.com/*', 'https://kml.kimberryline.com/*']
+        });
+        let targetTab =
+          kmlTabs.find((t) => (t.url || '').includes('/desktop/index')) ||
+          kmlTabs.find((t) => t.active) ||
+          kmlTabs[0];
+
+        if (!targetTab) {
+          targetTab = await chrome.tabs.create({ url: KML_DESKTOP_URL, active: true });
+          await waitForTabComplete(targetTab.id, 25000);
+        } else {
+          if (targetTab.windowId !== undefined) {
+            await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+          }
+          await chrome.tabs.update(targetTab.id, { active: true });
+          await sleep(350);
+        }
+
+        notifyProgress('Đang tìm Booking ' + booking + ' trong mục Shipment trên System KML...');
+
+        const searchResult = await sendKmlMessage(
+          targetTab.id,
+          {
+            type: 'KML_EXECUTE_SEARCH',
+            booking
+          },
+          5
+        );
+
+        if (!searchResult) {
+          await switchBackToKimberry();
+          sendResponse({
+            ok: false,
+            error: 'Không kết nối được với tab KML (http://kml.kimberryline.com/desktop/index). Hãy tải lại (F5) tab KML rồi thử lại.'
+          });
+          return;
+        }
+
+        if (!searchResult.ok) {
+          await switchBackToKimberry();
+          sendResponse(searchResult);
+          return;
+        }
+
+        const consol = searchResult.consol || '';
+        const jobCodes = Array.isArray(searchResult.jobCodes) ? searchResult.jobCodes : [];
+        const baseItems = Array.isArray(searchResult.items)
+          ? searchResult.items
+          : jobCodes.map((code, idx) => ({ seq: idx, jobCode: code, directUrl: '' }));
+
+        // Resolve each job's edit URL (/biz_shipment/edit/<id>) in reversed order (last row -> first row)
+        const resolvedList = await resolveKmlJobEditUrls(targetTab.id);
+        const urlBySeq = new Map();
+        for (const r of resolvedList) {
+          if (r && r.editUrl) urlBySeq.set(r.seq, r.editUrl);
+        }
+
+        const detailedJobs = [];
+        const totalJobs = baseItems.length;
+
+        for (let idx = 0; idx < totalJobs; idx++) {
+          const item = baseItems[idx];
+          const jobCode = item.jobCode;
+          const editUrl = item.directUrl || urlBySeq.get(item.seq) || '';
+          const stepLabel =
+            'Đang mở Job ' + (idx + 1) + '/' + totalJobs + ' (' + jobCode + '): lấy Container & Billing POD (VND Sell)...';
+          notifyProgress(stepLabel);
+          chrome.tabs
+            .sendMessage(targetTab.id, {
+              type: 'KML_UPDATE_HUD',
+              text: stepLabel,
+              percent: Math.round(20 + ((idx + 0.3) / Math.max(totalJobs, 1)) * 75)
+            })
+            .catch(() => {});
+
+          let jobTab = null;
+          try {
+            if (editUrl) {
+              jobTab = await chrome.tabs.create({ url: editUrl, active: true });
+            } else {
+              // Fallback: activate desktop tab, real double-click row, and detect newly opened tab
+              await chrome.tabs.update(targetTab.id, { active: true }).catch(() => {});
+              await sleep(250);
+              const existingTabs = await chrome.tabs.query({
+                url: ['http://kml.kimberryline.com/*', 'https://kml.kimberryline.com/*']
+              });
+              const beforeIds = new Set(existingTabs.map((t) => t.id));
+              await sendKmlMessage(
+                targetTab.id,
+                {
+                  type: 'KML_DBLCLICK_SUBGRID_ROW',
+                  seq: item.seq,
+                  jobCode
+                },
+                2
+              );
+              jobTab = await waitForNewKmlTab(beforeIds, 5500);
+            }
+
+            if (jobTab && jobTab.id !== undefined) {
+              await chrome.tabs.update(jobTab.id, { active: true }).catch(() => {});
+              await waitForTabComplete(jobTab.id, 22000);
+
+              const scraped = await sendKmlMessage(
+                jobTab.id,
+                {
+                  type: 'KML_SCRAPE_JOB_DETAIL',
+                  jobCode,
+                  index: idx + 1,
+                  total: totalJobs
+                },
+                6
+              );
+
+              if (scraped && scraped.ok) {
+                detailedJobs.push({
+                  jobCode: scraped.jobCode || jobCode,
+                  cont20: Number(scraped.cont20) || 0,
+                  cont40: Number(scraped.cont40) || 0,
+                  sell: Number(scraped.sell) || 0,
+                  rawBoxInfo: scraped.rawBoxInfo || '',
+                  sellSource: scraped.sellSource || ''
+                });
+              } else {
+                detailedJobs.push({
+                  jobCode,
+                  cont20: 0,
+                  cont40: 0,
+                  sell: 0,
+                  rawBoxInfo: '',
+                  sellSource: (scraped && scraped.error) || 'scrape_failed'
+                });
+              }
+            } else {
+              detailedJobs.push({
+                jobCode,
+                cont20: 0,
+                cont40: 0,
+                sell: 0,
+                rawBoxInfo: '',
+                sellSource: 'tab_open_failed'
+              });
+            }
+          } catch {
+            detailedJobs.push({
+              jobCode,
+              cont20: 0,
+              cont40: 0,
+              sell: 0,
+              rawBoxInfo: '',
+              sellSource: 'error'
+            });
+          } finally {
+            if (jobTab && jobTab.id !== undefined && jobTab.id !== targetTab.id) {
+              await chrome.tabs.remove(jobTab.id).catch(() => {});
+            }
+          }
+        }
+
+        chrome.tabs
+          .sendMessage(targetTab.id, {
+            type: 'KML_UPDATE_HUD',
+            text: 'Hoàn tất tải ' + detailedJobs.length + ' Job từ KML! Đang quay lại Kimberry...',
+            percent: 100,
+            keepVisible: false
+          })
+          .catch(() => {});
+
+        await switchBackToKimberry();
+
+        sendResponse({
+          ok: true,
+          consol,
+          jobCodes,
+          jobs: detailedJobs
+        });
+      } catch (err) {
+        await switchBackToKimberry();
+        sendResponse({ ok: false, error: err && err.message ? err.message : String(err) });
+      }
+    })();
+    return true;
+  }
 });
 `;
 
@@ -350,6 +747,65 @@ const BRIDGE_JS = `(() => {
           '*'
         );
       }
+      return;
+    }
+
+    if (event.data.type === 'KIMBERRY_KML_LOAD') {
+      const requestId = event.data.requestId || '';
+      try {
+        chrome.runtime.sendMessage(
+          {
+            type: 'KIMBERRY_FETCH_KML_BOOKING',
+            requestId,
+            booking: event.data.booking
+          },
+          (response) => {
+            const runtimeErr = chrome.runtime.lastError;
+            window.postMessage(
+              {
+                type: 'KIMBERRY_KML_LOAD_RESULT',
+                requestId,
+                ok: !runtimeErr && Boolean(response && response.ok),
+                consol: response && response.consol ? response.consol : '',
+                jobCodes: response && Array.isArray(response.jobCodes) ? response.jobCodes : [],
+                jobs: response && Array.isArray(response.jobs) ? response.jobs : [],
+                error: runtimeErr
+                  ? runtimeErr.message
+                  : response && response.error
+                    ? response.error
+                    : undefined
+              },
+              '*'
+            );
+          }
+        );
+      } catch (err) {
+        window.postMessage(
+          {
+            type: 'KIMBERRY_KML_LOAD_RESULT',
+            requestId,
+            ok: false,
+            consol: '',
+            jobCodes: [],
+            jobs: [],
+            error: err && err.message ? err.message : 'Lỗi kết nối Extension khi tải KML.'
+          },
+          '*'
+        );
+      }
+    }
+  });
+
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message && message.type === 'KIMBERRY_KML_PROGRESS') {
+      window.postMessage(
+        {
+          type: 'KIMBERRY_KML_PROGRESS',
+          requestId: message.requestId || '',
+          text: message.text || ''
+        },
+        '*'
+      );
     }
   });
 })();
@@ -1632,11 +2088,1293 @@ const AMIS_FILLER_JS = `(() => {
 })();
 `;
 
+const KML_LOADER_JS = `(() => {
+  if (window.__KIMBERRY_KML_LOADER_LOADED__) return;
+  window.__KIMBERRY_KML_LOADER_LOADED__ = true;
+
+  let isRunning = false;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function normalizeText(str) {
+    return String(str || '')
+      .replace(/\\u00a0/g, ' ')
+      .replace(/\\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const win = el.ownerDocument && el.ownerDocument.defaultView ? el.ownerDocument.defaultView : window;
+    const style = win.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function getAllDocs(rootDoc = document, visited = new Set()) {
+    const docs = [];
+    if (!rootDoc || visited.has(rootDoc)) return docs;
+    visited.add(rootDoc);
+    docs.push(rootDoc);
+    try {
+      const frames = rootDoc.querySelectorAll('iframe, frame');
+      for (const fr of frames) {
+        try {
+          if (fr.contentDocument && !visited.has(fr.contentDocument)) {
+            docs.push(...getAllDocs(fr.contentDocument, visited));
+          }
+        } catch {}
+      }
+    } catch {}
+    return docs;
+  }
+
+  function clickEl(el, dbl = false) {
+    if (!el) return;
+    try {
+      el.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
+    } catch {}
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    el.click();
+    if (dbl) {
+      el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    }
+  }
+
+  function setInputValue(inputEl, val) {
+    if (!inputEl) return;
+    const strVal = val === null || val === undefined ? '' : String(val);
+    const win = inputEl.ownerDocument && inputEl.ownerDocument.defaultView ? inputEl.ownerDocument.defaultView : window;
+    const proto = inputEl.tagName === 'TEXTAREA' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    inputEl.focus();
+    if (desc && desc.set) {
+      desc.set.call(inputEl, strVal);
+    } else {
+      inputEl.value = strVal;
+    }
+    // Also sync jQuery EasyUI textbox hidden value input if present
+    const textboxWrap = inputEl.closest('.textbox, .combo');
+    if (textboxWrap) {
+      const hiddenInputs = textboxWrap.querySelectorAll('input.textbox-value, input[type="hidden"]');
+      for (const h of hiddenInputs) {
+        h.value = strVal;
+      }
+    }
+    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+    inputEl.dispatchEvent(new KeyboardEvent('keyup', { key: 'a', bubbles: true }));
+  }
+
+  // ==================== FLOATING STATUS HUD ====================
+  function updateHud(text, percent, keepVisible = true) {
+    let hud = document.getElementById('kb-kml-hud');
+    if (!hud) {
+      hud = document.createElement('div');
+      hud.id = 'kb-kml-hud';
+      hud.style.cssText = [
+        'position:fixed',
+        'right:18px',
+        'bottom:18px',
+        'z-index:2147483647',
+        'width:330px',
+        'background:#0f172a',
+        'color:#f8fafc',
+        'border-radius:12px',
+        'padding:13px 15px',
+        'box-shadow:0 16px 36px rgba(15,23,42,0.4)',
+        'border:1px solid rgba(251,146,60,0.45)',
+        'font-family:Inter,system-ui,-apple-system,sans-serif',
+        'font-size:13px'
+      ].join(';');
+      hud.innerHTML = \`
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-weight:700;color:#fb923c;">
+          <span>Kimberry ← KML Auto-Load</span>
+          <button id="kb-kml-close" style="background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:16px;line-height:1;">×</button>
+        </div>
+        <div id="kb-kml-status" style="color:#e2e8f0;margin-bottom:8px;">Đang kết nối System KML...</div>
+        <div style="height:5px;background:#1e293b;border-radius:999px;overflow:hidden;">
+          <div id="kb-kml-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#f97316,#38bdf8);transition:width 0.25s ease;"></div>
+        </div>
+      \`;
+      document.body.appendChild(hud);
+      hud.querySelector('#kb-kml-close').addEventListener('click', () => hud.remove());
+    }
+    const st = hud.querySelector('#kb-kml-status');
+    const bar = hud.querySelector('#kb-kml-bar');
+    if (st) st.textContent = text;
+    if (bar && typeof percent === 'number') bar.style.width = Math.max(0, Math.min(100, percent)) + '%';
+    if (!keepVisible) {
+      setTimeout(() => {
+        const el = document.getElementById('kb-kml-hud');
+        if (el) el.remove();
+      }, 3500);
+    }
+  }
+
+  // ==================== KML DOM LOCATORS ====================
+  function isLoginPage() {
+    const passInput = document.querySelector('input[type="password"]');
+    return Boolean(passInput && isVisible(passInput));
+  }
+
+  function findShipmentDesktopIcon() {
+    const nodes = Array.from(document.querySelectorAll('a, li, div, span, td')).filter((el) => {
+      if (!isVisible(el)) return false;
+      if (el.closest('.window, .panel-header, .tabs, .datagrid')) return false;
+      const t = normalizeText(el.innerText || el.textContent);
+      return t === 'shipment';
+    });
+    if (nodes.length === 0) return null;
+    // Prefer the clickable desktop icon wrapper (prefer element containing an <img> or innermost icon box)
+    const withImg = nodes.find((el) => el.querySelector('img'));
+    if (withImg) return withImg;
+    nodes.sort((a, b) => a.children.length - b.children.length);
+    return nodes[0];
+  }
+
+  function findShipmentGridDoc() {
+    for (const doc of getAllDocs()) {
+      const headers = Array.from(doc.querySelectorAll('.datagrid-header td, th')).filter(isVisible);
+      const texts = headers.map((h) => normalizeText(h.innerText || h.textContent));
+      if (
+        texts.some((t) => t.includes('booking_etd') || t === 'pol' || t.includes('consol pod') || t.includes('shipment pod')) &&
+        texts.some((t) => t.includes('vessel') || t.includes('carrier'))
+      ) {
+        return doc;
+      }
+    }
+    return null;
+  }
+
+  function findQueryDialogInfo() {
+    for (const doc of getAllDocs()) {
+      const candidates = Array.from(doc.querySelectorAll('.window, .panel, form, .dialog-content, div')).filter((el) => {
+        if (!isVisible(el)) return false;
+        const txt = normalizeText(el.innerText || '');
+        return (
+          (txt.includes('4合1搜索') || txt.includes('booking no')) &&
+          txt.includes('search')
+        );
+      });
+      if (candidates.length > 0) {
+        // Pick innermost dialog container that still contains the inputs and search buttons
+        candidates.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+        const container = candidates.find((c) => c.querySelector('input[type="text"], input:not([type])')) || candidates[0];
+        return { doc, container };
+      }
+    }
+    return null;
+  }
+
+  function findShipmentToolbarSearchBtn(doc) {
+    const candidates = Array.from(doc.querySelectorAll('a, button, span, div')).filter((el) => {
+      if (!isVisible(el)) return false;
+      if (el.closest('.window, .messager-window')) return false;
+      const t = normalizeText(el.innerText || el.textContent);
+      return t === 'search';
+    });
+    if (candidates.length === 0) return null;
+    const innermost = candidates.filter((el) => !candidates.some((o) => o !== el && el.contains(o)));
+    const pool = innermost.length > 0 ? innermost : candidates;
+    // Toolbar search button is near top of the Shipment window (top < 120)
+    pool.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    return pool[0];
+  }
+
+  function isGridLoading(doc) {
+    const masks = Array.from(doc.querySelectorAll('.datagrid-mask, .datagrid-mask-msg')).filter(isVisible);
+    return masks.length > 0;
+  }
+
+  function getMainShipmentRows(doc) {
+    // Exclude rows inside nested .datagrid-row-detail subgrids
+    const rows = Array.from(doc.querySelectorAll('.datagrid-view2 .datagrid-btable tbody tr.datagrid-row, .datagrid-btable tbody tr.datagrid-row')).filter((tr) => {
+      if (!isVisible(tr)) return false;
+      if (tr.closest('.datagrid-row-detail')) return false;
+      return true;
+    });
+    // Deduplicate by datagrid-row-index (EasyUI renders view1 & view2 rows)
+    const seen = new Set();
+    const unique = [];
+    for (const r of rows) {
+      const idx = r.getAttribute('datagrid-row-index');
+      if (idx !== null) {
+        if (seen.has(idx)) continue;
+        seen.add(idx);
+      }
+      unique.push(r);
+    }
+    return unique;
+  }
+
+  function findFirstExpander(doc) {
+    const expanders = Array.from(doc.querySelectorAll('.datagrid-row-expander')).filter((el) => {
+      if (!isVisible(el)) return false;
+      if (el.closest('.datagrid-row-detail')) return false;
+      return true;
+    });
+    if (expanders.length > 0) return expanders[0];
+
+    // Fallback: first cell in first row with '+' text or expand class
+    const alt = Array.from(doc.querySelectorAll('.datagrid-btable td')).find((td) => {
+      if (!isVisible(td) || td.closest('.datagrid-row-detail')) return false;
+      return td.querySelector('[class*="expand"], [class*="plus"]') || normalizeText(td.innerText) === '+';
+    });
+    return alt || null;
+  }
+
+  function extractSubgridData(doc, bookingNo) {
+    const bookingUpper = String(bookingNo || '').trim().toUpperCase();
+    const detailContainers = Array.from(doc.querySelectorAll('.datagrid-row-detail')).filter(isVisible);
+
+    // Search inside .datagrid-row-detail (or any nested datagrid whose header contains "Job No" / "consol_no")
+    let subgridRoot = detailContainers.find((c) => {
+      const txt = normalizeText(c.innerText || '');
+      return txt.includes('job no') || txt.includes('consol_no') || /kml00[a-z0-9]+/i.test(txt);
+    });
+
+    if (!subgridRoot) {
+      // Fallback: look across all docs for a datagrid containing "Job No" & "consol_no"
+      for (const d of getAllDocs()) {
+        const views = Array.from(d.querySelectorAll('.datagrid-view, .datagrid-wrap')).filter(isVisible);
+        const found = views.find((v) => {
+          const hTxt = normalizeText(v.querySelector('.datagrid-header')?.innerText || '');
+          return hTxt.includes('job no') && hTxt.includes('consol');
+        });
+        if (found) {
+          subgridRoot = found;
+          break;
+        }
+      }
+    }
+
+    if (!subgridRoot) return null;
+    if (Array.from(subgridRoot.querySelectorAll('.datagrid-mask, .datagrid-mask-msg')).some(isVisible)) {
+      return null; // Still loading
+    }
+
+    // Identify field names from EasyUI subgrid headers
+    let jobField = null;
+    let consolField = null;
+    const headerTds = Array.from(subgridRoot.querySelectorAll('.datagrid-header td[field], thead th, thead td'));
+    for (const h of headerTds) {
+      const txt = normalizeText(h.innerText || h.textContent);
+      const fld = h.getAttribute('field');
+      if (fld) {
+        if (txt === 'job no' || txt.includes('job no') || fld.toLowerCase().includes('job')) {
+          if (!jobField || txt === 'job no') jobField = fld;
+        }
+        if (txt === 'consol_no' || txt.includes('consol_no') || fld.toLowerCase().includes('consol')) {
+          if (!consolField || txt === 'consol_no') consolField = fld;
+        }
+      }
+    }
+
+    // Read body rows from view2 (contains Job No & consol_no) in DOM order (top -> bottom)
+    const bodyContainer = subgridRoot.querySelector('.datagrid-view2 .datagrid-body') || subgridRoot;
+    const rawRows = Array.from(bodyContainer.querySelectorAll('tr.datagrid-row, tbody tr')).filter((tr) => {
+      if (tr.querySelector('th')) return false;
+      const txt = normalizeText(tr.innerText || tr.textContent);
+      return txt.length > 0;
+    });
+
+    if (rawRows.length === 0) return null;
+
+    let foundConsol = '';
+    const rawEntries = [];
+
+    // Clear any stale row tags from previous runs
+    for (const d of getAllDocs()) {
+      for (const oldTr of d.querySelectorAll('tr[data-kb-kml-job]')) {
+        oldTr.removeAttribute('data-kb-kml-job');
+        oldTr.removeAttribute('data-kb-kml-seq');
+      }
+    }
+
+    for (const tr of rawRows) {
+      // 1) Extract Consol (KML00...)
+      if (!foundConsol) {
+        const consolCell = consolField ? tr.querySelector('td[field="' + consolField + '"]') : null;
+        const consolSearchText = (consolCell ? consolCell.innerText : '') + ' ' + (tr.innerText || '');
+        const cMatch = consolSearchText.match(/\\bKML00[A-Z0-9]+\\b/i);
+        if (cMatch) {
+          foundConsol = cMatch[0].toUpperCase();
+        }
+      }
+
+      // 2) Extract Job Code from Job No column
+      const jobCell = jobField ? tr.querySelector('td[field="' + jobField + '"]') : null;
+      let jobCode = '';
+
+      if (jobCell) {
+        const lines = String(jobCell.innerText || jobCell.textContent || '')
+          .split(/[\\r\\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+        // First line in Job No cell that is NOT KML00... and NOT the booking number itself
+        const firstValid = lines.find((line) => {
+          const up = line.toUpperCase();
+          if (/^KML00[A-Z0-9]+$/i.test(up)) return false;
+          if (bookingUpper && up === bookingUpper) return false;
+          return /^[A-Z0-9][A-Z0-9_-]{5,}$/i.test(up);
+        });
+        if (firstValid) {
+          jobCode = firstValid.toUpperCase();
+        } else {
+          const link = jobCell.querySelector('a');
+          if (link && link.textContent) {
+            jobCode = link.textContent.trim().toUpperCase();
+          }
+        }
+      } else {
+        // Fallback: scan row text for typical KML job code (e.g. KMLSHA12140026) that isn't KML00...
+        const tokens = String(tr.innerText || '').match(/\\b[A-Z]{2,}[A-Z0-9]{6,}\\b/g) || [];
+        const matchTok = tokens.find((tok) => {
+          const up = tok.toUpperCase();
+          if (/^KML00/.test(up)) return false;
+          if (bookingUpper && up === bookingUpper) return false;
+          return /^KML[A-Z]{2,}\\d+/i.test(up);
+        });
+        if (matchTok) jobCode = matchTok.toUpperCase();
+      }
+
+      if (jobCode) {
+        let directUrl = '';
+        const a = tr.querySelector('a[href*="biz_shipment/edit"]');
+        if (a && a.getAttribute('href')) {
+          try {
+            directUrl = new URL(a.getAttribute('href'), tr.ownerDocument.location.href).href;
+          } catch {}
+        }
+        rawEntries.push({ jobCode, tr, directUrl });
+      }
+    }
+
+    if (rawEntries.length === 0 && !foundConsol) return null;
+
+    // Reverse order: take from LAST row to FIRST row as requested by user & tag DOM rows for double-click opening
+    const reversedUnique = [];
+    const reversedItems = [];
+    const seenCodes = new Set();
+    for (let i = rawEntries.length - 1; i >= 0; i--) {
+      const entry = rawEntries[i];
+      if (!seenCodes.has(entry.jobCode)) {
+        const seq = reversedItems.length;
+        seenCodes.add(entry.jobCode);
+        reversedUnique.push(entry.jobCode);
+        entry.tr.setAttribute('data-kb-kml-job', entry.jobCode);
+        entry.tr.setAttribute('data-kb-kml-seq', String(seq));
+        reversedItems.push({
+          seq,
+          jobCode: entry.jobCode,
+          directUrl: entry.directUrl || ''
+        });
+      }
+    }
+
+    return {
+      consol: foundConsol,
+      jobCodes: reversedUnique,
+      items: reversedItems
+    };
+  }
+
+  // ==================== JOB DETAIL SCRAPER (/biz_shipment/edit/*) ====================
+  function parseKmlNumber(raw) {
+    if (raw === null || raw === undefined) return NaN;
+    const cleaned = String(raw).replace(/[^0-9,.-]/g, '').trim();
+    if (!cleaned) return NaN;
+
+    const commaCount = (cleaned.match(/,/g) || []).length;
+    const dotCount = (cleaned.match(/\\./g) || []).length;
+
+    // Both ',' and '.' present -> whichever comes last is decimal separator
+    if (commaCount > 0 && dotCount > 0) {
+      if (cleaned.lastIndexOf('.') > cleaned.lastIndexOf(',')) {
+        return Number(cleaned.replace(/,/g, ''));
+      }
+      return Number(cleaned.replace(/\\./g, '').replace(',', '.'));
+    }
+
+    // Multiple dots (e.g. 12.345.000) -> VN thousands separator
+    if (dotCount >= 2) {
+      return Number(cleaned.replace(/\\./g, ''));
+    }
+
+    // Multiple commas (e.g. 12,345,000) -> English thousands separator
+    if (commaCount >= 2) {
+      return Number(cleaned.replace(/,/g, ''));
+    }
+
+    // Single comma: if followed by exactly 3 digits (e.g. 5,000), treat as thousands; else decimal
+    if (commaCount === 1) {
+      const parts = cleaned.split(',');
+      if (parts[1] && parts[1].length === 3) {
+        return Number(parts[0] + parts[1]);
+      }
+      return Number(cleaned.replace(',', '.'));
+    }
+
+    return Number(cleaned);
+  }
+
+  function addContPair(acc, typeStr, qtyVal) {
+    const t = String(typeStr || '').trim().toUpperCase();
+    const qty = Number(qtyVal);
+    if (!t || !isFinite(qty) || qty <= 0) return;
+    if (/^20/.test(t)) {
+      acc.cont20 += qty;
+    } else if (/^(40|45)/.test(t)) {
+      acc.cont40 += qty;
+    }
+  }
+
+  function extractBoxInfoFromDoc(rootDoc) {
+    const acc = { cont20: 0, cont40: 0, rawParts: [] };
+    const docs = getAllDocs(rootDoc);
+
+    for (const doc of docs) {
+      // Find label cell "box_info" (ignoring disabled/readonly restrictions because Basic Registration is read-only)
+      const labelCells = Array.from(doc.querySelectorAll('td, th, label, span, div')).filter((el) => {
+        if (!isVisible(el)) return false;
+        const txt = normalizeText(el.innerText || el.textContent);
+        return txt === 'box_info' || txt === 'box info';
+      });
+      if (labelCells.length === 0) continue;
+      labelCells.sort((a, b) => a.children.length - b.children.length);
+      const labelEl = labelCells[0];
+      const labelTd = labelEl.closest('td, th');
+      const labelTr = labelTd ? labelTd.closest('tr') : labelEl.closest('tr');
+
+      const valueContainers = [];
+      if (labelTd && labelTd.nextElementSibling) {
+        valueContainers.push(labelTd.nextElementSibling);
+      } else if (labelEl.nextElementSibling) {
+        valueContainers.push(labelEl.nextElementSibling);
+      }
+
+      // Also check immediately following rows with empty label before "Part of" / "freetime" (multi-line box_info)
+      if (labelTr) {
+        let nextTr = labelTr.nextElementSibling;
+        for (let step = 0; step < 6 && nextTr; step++) {
+          const rowTxt = normalizeText(nextTr.innerText || '');
+          if (rowTxt.includes('part of') || rowTxt.includes('freetime') || rowTxt.includes('booking_etd')) {
+            break;
+          }
+          const tds = nextTr.querySelectorAll('td, th');
+          if (tds.length >= 2 && normalizeText(tds[0].innerText || '') === '') {
+            valueContainers.push(tds[1]);
+          } else {
+            break;
+          }
+          nextTr = nextTr.nextElementSibling;
+        }
+      }
+
+      for (const container of valueContainers) {
+        // Read distinct control values in DOM order without double-counting EasyUI textbox/combo hidden inputs
+        const visitedControls = new Set();
+        const tokens = [];
+
+        const readControls = (node) => {
+          if (!node || node.nodeType !== 1) return;
+          if (visitedControls.has(node)) return;
+
+          // EasyUI combo or textbox wrapper counts as ONE logical control
+          if (node.classList && (node.classList.contains('combo') || node.classList.contains('textbox'))) {
+            visitedControls.add(node);
+            const txtInp = node.querySelector('input.textbox-text');
+            const valInp = node.querySelector('input.textbox-value, input[type="hidden"]');
+            const v = String((txtInp && txtInp.value) || (valInp && valInp.value) || '').trim();
+            if (v) tokens.push(v);
+            return;
+          }
+
+          if (node.tagName === 'SELECT') {
+            // Skip hidden select replaced by EasyUI combo if sibling .combo exists
+            if (node.classList.contains('combo-f') && node.nextElementSibling && node.nextElementSibling.classList.contains('combo')) {
+              return;
+            }
+            visitedControls.add(node);
+            const opt = node.options && node.selectedIndex >= 0 ? node.options[node.selectedIndex] : null;
+            const v = String((opt && (opt.text || opt.value)) || node.value || '').trim();
+            if (v) tokens.push(v);
+            return;
+          }
+
+          if (node.tagName === 'INPUT') {
+            const typ = (node.getAttribute('type') || 'text').toLowerCase();
+            if (typ === 'hidden' || typ === 'checkbox' || typ === 'radio' || typ === 'button' || typ === 'submit') {
+              return;
+            }
+            if (node.classList.contains('textbox-f') && node.nextElementSibling && node.nextElementSibling.classList.contains('textbox')) {
+              return;
+            }
+            visitedControls.add(node);
+            const v = String(node.value || '').trim();
+            if (v) tokens.push(v);
+            return;
+          }
+
+          for (const child of node.children) {
+            readControls(child);
+          }
+        };
+
+        readControls(container);
+
+        // Pair container type token (e.g. 20GP, 20'GP, 40HQ, 40HC) with its quantity token (e.g. 1, 2)
+        for (let i = 0; i < tokens.length; i++) {
+          const tok = tokens[i].toUpperCase();
+          if (/^(20|40|45)[\\x27\\u2032]?\\s*[A-Z]{0,4}$/.test(tok)) {
+            const nextTok = tokens[i + 1];
+            const qty = nextTok !== undefined ? parseKmlNumber(nextTok) : NaN;
+            if (isFinite(qty) && qty > 0 && qty < 1000) {
+              addContPair(acc, tok, qty);
+              acc.rawParts.push(tok + 'x' + qty);
+              i++; // consumed qty
+            }
+          }
+        }
+
+        // Fallback text regex inside container if not found via controls
+        if (acc.cont20 === 0 && acc.cont40 === 0) {
+          const flat = (tokens.join(' ') + ' ' + (container.innerText || '')).toUpperCase();
+          const re1 = /\\b((?:20|40|45)[\\x27\\u2032]?[A-Z]{0,4})\\s*[X*]\\s*(\\d+)\\b/g;
+          let m;
+          while ((m = re1.exec(flat)) !== null) {
+            addContPair(acc, m[1], Number(m[2]));
+            acc.rawParts.push(m[1] + 'x' + m[2]);
+          }
+          if (acc.cont20 === 0 && acc.cont40 === 0) {
+            const re2 = /\\b(\\d+)\\s*[X*]\\s*((?:20|40|45)[\\x27\\u2032]?[A-Z]{0,4})\\b/g;
+            while ((m = re2.exec(flat)) !== null) {
+              addContPair(acc, m[2], Number(m[1]));
+              acc.rawParts.push(m[2] + 'x' + m[1]);
+            }
+          }
+        }
+      }
+
+      if (acc.cont20 > 0 || acc.cont40 > 0) break;
+    }
+
+    return {
+      cont20: Math.round(acc.cont20),
+      cont40: Math.round(acc.cont40),
+      rawBoxInfo: acc.rawParts.join(', ')
+    };
+  }
+
+  function findBillingPodTab(doc) {
+    const candidates = Array.from(doc.querySelectorAll('.tabs li a, .tabs li span.tabs-title, .tabs li, a, span')).filter((el) => {
+      if (!isVisible(el)) return false;
+      const t = normalizeText(el.innerText || el.textContent);
+      return t === 'billing pod';
+    });
+    if (candidates.length === 0) return null;
+    const inTabs = candidates.filter((el) => el.closest('.tabs'));
+    const pool = inTabs.length > 0 ? inTabs : candidates;
+    return pool.find((el) => el.tagName === 'A') || pool.find((el) => el.classList.contains('tabs-title')) || pool[0];
+  }
+
+  function getActiveTabPanel(doc, tabEl) {
+    const tabsWrap = tabEl ? tabEl.closest('.tabs-container, .easyui-tabs') : doc.querySelector('.tabs-container, .easyui-tabs');
+    if (tabsWrap) {
+      const tabLis = Array.from(tabsWrap.querySelectorAll('.tabs-header ul.tabs > li'));
+      const tabLi = tabEl ? tabEl.closest('li') : tabLis.find((li) => li.classList.contains('tabs-selected'));
+      const tabIdx = tabLi ? tabLis.indexOf(tabLi) : -1;
+      const panels = Array.from(tabsWrap.querySelectorAll(':scope > .tabs-panels > .panel'));
+      if (tabIdx >= 0 && panels[tabIdx]) return panels[tabIdx];
+      const visiblePanel = panels.find((p) => isVisible(p));
+      if (visiblePanel) return visiblePanel;
+    }
+    return doc.body;
+  }
+
+  function getPanelSearchRoots(panelEl) {
+    const roots = [];
+    if (!panelEl) return roots;
+    roots.push(panelEl);
+    const frames = panelEl.querySelectorAll('iframe, frame');
+    for (const fr of frames) {
+      try {
+        if (fr.contentDocument && fr.contentDocument.body) {
+          roots.push(fr.contentDocument.body);
+          for (const subDoc of getAllDocs(fr.contentDocument)) {
+            if (subDoc !== fr.contentDocument && subDoc.body) {
+              roots.push(subDoc.body);
+            }
+          }
+        }
+      } catch {}
+    }
+    return roots;
+  }
+
+  function isPanelStillLoading(panelEl) {
+    const roots = getPanelSearchRoots(panelEl);
+    for (const root of roots) {
+      if (Array.from(root.querySelectorAll('.datagrid-mask, .datagrid-mask-msg, .panel-loading')).some(isVisible)) {
+        return true;
+      }
+    }
+    const frames = panelEl.querySelectorAll('iframe, frame');
+    for (const fr of frames) {
+      try {
+        if (fr.contentDocument && fr.contentDocument.readyState !== 'complete') {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  }
+
+  function extractVndFromSellSegment(text) {
+    if (!text) return null;
+    const raw = String(text).replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ');
+
+    // 1) Explicit "VND sell: 12,345,000" or "VND-sell 12345000"
+    let m = raw.match(/vnd\\s*[-_:/]?\\s*sell\\s*[:=]?\\s*([+-]?\\d[\\d,.]*)/i);
+    if (m && m[1]) {
+      const n = parseKmlNumber(m[1]);
+      if (isFinite(n)) return { value: n, source: 'text:vnd_sell' };
+    }
+
+    // 2) Explicit "Sell(VND): 12,345,000" or "Sell VND: 12,345,000"
+    m = raw.match(/sell\\s*\\(?\\s*vnd\\s*\\)?\\s*[:=]?\\s*([+-]?\\d[\\d,.]*)/i);
+    if (m && m[1]) {
+      const n = parseKmlNumber(m[1]);
+      if (isFinite(n)) return { value: n, source: 'text:sell_vnd' };
+    }
+
+    // 3) Segment starting at "Sell" stopping before "Cost" / "Profit" / "AP" / "Pay" -> find "VND <num>" or "<num> VND"
+    const sellSegMatch = raw.match(/(?:total\\s*)?sell\\b([\\s\\S]{0,180}?)(?=\\b(?:cost|profit|payable|pay\\b|ap\\b|应付|利润)|$)/i);
+    if (sellSegMatch && sellSegMatch[1]) {
+      const seg = sellSegMatch[1];
+      let vm = seg.match(/vnd\\s*[:=]?\\s*([+-]?\\d[\\d,.]*)/i);
+      if (vm && vm[1]) {
+        const n = parseKmlNumber(vm[1]);
+        if (isFinite(n)) return { value: n, source: 'text:sell_segment_vnd_before' };
+      }
+      vm = seg.match(/([+-]?\\d[\\d,.]*)\\s*vnd\\b/i);
+      if (vm && vm[1]) {
+        const n = parseKmlNumber(vm[1]);
+        if (isFinite(n)) return { value: n, source: 'text:sell_segment_vnd_after' };
+      }
+    }
+
+    // 4) Segment starting at "VND" stopping before another currency -> find "sell <num>"
+    const vndSegMatch = raw.match(/\\bvnd\\b([\\s\\S]{0,100}?)(?=\\b(?:usd|rmb|cny|eur|hkd|sgd|jpy|cost|profit)|$)/i);
+    if (vndSegMatch && vndSegMatch[1]) {
+      const sm = vndSegMatch[1].match(/sell\\s*[:=]?\\s*([+-]?\\d[\\d,.]*)/i);
+      if (sm && sm[1]) {
+        const n = parseKmlNumber(sm[1]);
+        if (isFinite(n)) return { value: n, source: 'text:vnd_segment_sell' };
+      }
+    }
+
+    return null;
+  }
+
+  function extractBillingPodVndSell(panelEl) {
+    const roots = getPanelSearchRoots(panelEl);
+
+    // ===== STRATEGY 1: Labeled input / adjacent cell / summary strip matching "VND sell" =====
+    for (const root of roots) {
+      // 1a. Label + sibling input/cell explicitly saying "VND sell" or "Sell(VND)"
+      const labelEls = Array.from(root.querySelectorAll('td, th, label, span, div, p')).filter((el) => {
+        if (!isVisible(el)) return false;
+        const t = normalizeText(el.innerText || el.textContent);
+        if (t.length > 40) return false;
+        return (
+          t === 'vnd sell' ||
+          t === 'sell vnd' ||
+          t === 'sell(vnd)' ||
+          t === 'sell (vnd)' ||
+          t === 'vnd_sell' ||
+          t === 'vnd-sell' ||
+          t === 'total sell(vnd)' ||
+          t === 'total vnd sell'
+        );
+      });
+      for (const lbl of labelEls) {
+        const sib = lbl.nextElementSibling;
+        if (sib) {
+          const inp = sib.tagName === 'INPUT' ? sib : sib.querySelector('input:not([type="hidden"])');
+          const valStr = inp ? inp.value : sib.innerText || sib.textContent;
+          const n = parseKmlNumber(valStr);
+          if (isFinite(n)) {
+            return { value: Math.round(n), source: 'label_sibling' };
+          }
+        }
+      }
+
+      // 1b. Summary strip / footer / toolbar / panel header text containing both "VND" and "sell"
+      const summaryCandidates = Array.from(
+        root.querySelectorAll('.datagrid-toolbar, .panel-footer, .panel-header, .datagrid-pager, footer, p, div, span, td')
+      ).filter((el) => {
+        if (!isVisible(el)) return false;
+        const txt = String(el.innerText || '').trim();
+        if (txt.length < 6 || txt.length > 500) return false;
+        const low = txt.toLowerCase();
+        return low.includes('vnd') && low.includes('sell');
+      });
+      // Smallest / most specific matching strip first
+      summaryCandidates.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+      for (const el of summaryCandidates) {
+        const hit = extractVndFromSellSegment(el.innerText || '');
+        if (hit && isFinite(hit.value)) {
+          return { value: Math.round(hit.value), source: hit.source };
+        }
+      }
+    }
+
+    // ===== STRATEGY 2: Summary tables (VND sell column OR Currency x Sell matrix OR Sell row x VND column) =====
+    for (const root of roots) {
+      const tables = Array.from(root.querySelectorAll('table')).filter(isVisible);
+      for (const tbl of tables) {
+        const rows = Array.from(tbl.querySelectorAll('tr')).filter(isVisible);
+        if (rows.length < 2) continue;
+        const headerCells = Array.from(rows[0].querySelectorAll('th, td'));
+        const headers = headerCells.map((c) => normalizeText(c.innerText || c.textContent));
+
+        // 2a. Explicit "VND sell" column
+        const vndSellIdx = headers.findIndex((h) => h.includes('vnd') && h.includes('sell'));
+        if (vndSellIdx >= 0) {
+          for (let r = rows.length - 1; r >= 1; r--) {
+            const cells = rows[r].querySelectorAll('td, th');
+            if (cells[vndSellIdx]) {
+              const n = parseKmlNumber(cells[vndSellIdx].innerText || cells[vndSellIdx].textContent);
+              if (isFinite(n)) return { value: Math.round(n), source: 'table:vnd_sell_col' };
+            }
+          }
+        }
+
+        // 2b. Currency column + Sell column (Row where currency === VND)
+        const currIdx = headers.findIndex((h) => h === 'currency' || h === 'curr' || h === 'ccy' || h.includes('currency') || h.includes('币种'));
+        const sellColIdx = headers.findIndex((h) => h === 'sell' || h === 'ar' || h === 'receivable' || h === 'total sell' || h === '应收');
+        if (currIdx >= 0 && sellColIdx >= 0 && rows.length <= 12) {
+          for (let r = 1; r < rows.length; r++) {
+            const cells = rows[r].querySelectorAll('td, th');
+            const cText = normalizeText(cells[currIdx] ? cells[currIdx].innerText : '');
+            if (cText === 'vnd' || cText.startsWith('vnd ')) {
+              const n = parseKmlNumber(cells[sellColIdx] ? cells[sellColIdx].innerText : '');
+              if (isFinite(n)) return { value: Math.round(n), source: 'table:curr_x_sell' };
+            }
+          }
+        }
+
+        // 2c. Column header "VND" + Row label "Sell"
+        const vndColIdx = headers.findIndex((h) => h === 'vnd' || h === 'vnd total' || h.startsWith('vnd '));
+        if (vndColIdx >= 0) {
+          for (let r = 1; r < rows.length; r++) {
+            const cells = rows[r].querySelectorAll('td, th');
+            const firstLabel = normalizeText(cells[0] ? cells[0].innerText : '');
+            if (firstLabel === 'sell' || firstLabel === 'total sell' || firstLabel === 'ar' || firstLabel === 'receivable' || firstLabel.includes('应收')) {
+              const n = parseKmlNumber(cells[vndColIdx] ? cells[vndColIdx].innerText : '');
+              if (isFinite(n)) return { value: Math.round(n), source: 'table:sell_row_x_vnd_col' };
+            }
+          }
+        }
+      }
+    }
+
+    // ===== STRATEGY 3: EasyUI Sell / Receivable datagrid (footer total or sum of VND rows) =====
+    for (const root of roots) {
+      const dgViews = Array.from(root.querySelectorAll('.datagrid-view, .datagrid-wrap')).filter(isVisible);
+      // Deduplicate nested wrap/view
+      const uniqueViews = dgViews.filter((v) => !dgViews.some((o) => o !== v && v.contains(o)));
+      if (uniqueViews.length === 0) continue;
+
+      const scoreView = (v) => {
+        const panel = v.closest('.panel') || v.parentElement;
+        const titleTxt = normalizeText(
+          (panel && panel.querySelector('.panel-title') ? panel.querySelector('.panel-title').innerText : '') +
+            ' ' +
+            (v.id || '') +
+            ' ' +
+            (v.className || '')
+        );
+        const isCost =
+          (titleTxt.includes('cost') || titleTxt.includes('payable') || titleTxt.includes('应付') || /\\bap\\b/.test(titleTxt)) &&
+          !titleTxt.includes('sell') &&
+          !titleTxt.includes('receivable') &&
+          !titleTxt.includes('应收');
+        if (isCost) return -100;
+        const isSell =
+          titleTxt.includes('sell') ||
+          titleTxt.includes('receivable') ||
+          titleTxt.includes('income') ||
+          titleTxt.includes('应收') ||
+          /\\bar\\b/.test(titleTxt);
+        return isSell ? 10 : 1;
+      };
+
+      const rankedViews = uniqueViews
+        .map((v) => ({ v, score: scoreView(v) }))
+        .filter((x) => x.score >= 0)
+        .sort((a, b) => b.score - a.score);
+
+      for (const { v } of rankedViews) {
+        // Check footer text first for explicit VND total
+        const footerEl = v.querySelector('.datagrid-footer, .datagrid-ftable');
+        if (footerEl && isVisible(footerEl)) {
+          const ftText = String(footerEl.innerText || '');
+          const hit = extractVndFromSellSegment(ftText);
+          if (hit && isFinite(hit.value)) {
+            return { value: Math.round(hit.value), source: 'datagrid_footer_text' };
+          }
+        }
+
+        // Map headers by EasyUI field attribute
+        const headerTds = Array.from(v.querySelectorAll('.datagrid-header td[field]'));
+        let currField = null;
+        let typeField = null;
+        let amountField = null;
+        let amountPriority = -1;
+
+        for (const h of headerTds) {
+          const fld = h.getAttribute('field') || '';
+          const txt = normalizeText(h.innerText || h.textContent);
+          const fl = fld.toLowerCase();
+
+          if (!currField && (txt === 'currency' || txt === 'curr' || txt === 'ccy' || txt.includes('currency') || txt.includes('币种') || fl.includes('curr') || fl === 'ccy')) {
+            currField = fld;
+          }
+          if (!typeField && (txt === 'ar/ap' || txt === 'type' || txt.includes('收付') || txt === 'direction' || fl === 'ar_ap' || fl === 'pay_type' || fl === 'fee_direction')) {
+            typeField = fld;
+          }
+
+          // Exclude unit price / qty / rate columns
+          if (
+            txt.includes('unit') ||
+            txt.includes('price') ||
+            txt.includes('qty') ||
+            txt.includes('quantity') ||
+            txt.includes('rate') ||
+            txt.includes('tax%') ||
+            fl.includes('price') ||
+            fl.includes('qty') ||
+            fl.includes('rate')
+          ) {
+            continue;
+          }
+
+          let prio = -1;
+          if (txt.includes('vnd') && txt.includes('sell')) prio = 100;
+          else if (txt === 'total' || txt === 'total amount' || txt === 'amount' || txt === 'sell' || txt === 'sell amount' || txt === 'subtotal' || txt.includes('含税') || txt.includes('金额')) prio = 80;
+          else if (txt.includes('total') || txt.includes('amount') || txt.includes('money') || txt.includes('sell') || fl.includes('total') || fl.includes('amount') || fl.includes('money')) prio = 50;
+
+          if (prio > amountPriority) {
+            amountPriority = prio;
+            amountField = fld;
+          }
+        }
+
+        if (currField && amountField) {
+          const bodyContainer = v.querySelector('.datagrid-view2 .datagrid-body') || v;
+          const bodyRows = Array.from(bodyContainer.querySelectorAll('tr.datagrid-row, tbody tr')).filter((tr) => !tr.querySelector('th'));
+          let sum = 0;
+          let matchedRows = 0;
+
+          for (const tr of bodyRows) {
+            // If this is a combined AR/AP table, only sum Sell/AR rows
+            if (typeField) {
+              const tCell = tr.querySelector('td[field="' + typeField + '"]');
+              const tVal = normalizeText(tCell ? tCell.innerText : '');
+              if (
+                tVal.includes('cost') ||
+                tVal.includes('ap') ||
+                tVal.includes('pay') ||
+                tVal.includes('应付') ||
+                tVal === '付'
+              ) {
+                continue;
+              }
+            }
+            const cCell = tr.querySelector('td[field="' + currField + '"]');
+            const cVal = normalizeText(cCell ? cCell.innerText : '');
+            if (cVal === 'vnd' || cVal.startsWith('vnd ')) {
+              const aCell = tr.querySelector('td[field="' + amountField + '"]');
+              const n = parseKmlNumber(aCell ? aCell.innerText : '');
+              if (isFinite(n)) {
+                sum += n;
+                matchedRows++;
+              }
+            }
+          }
+
+          if (matchedRows > 0) {
+            return { value: Math.round(sum), source: 'datagrid_vnd_rows(' + matchedRows + ')' };
+          }
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async function runScrapeJobDetailWorkflow(jobCode, index, total) {
+    const label = index && total ? ' (' + index + '/' + total + ')' : '';
+    try {
+      updateHud('Đang đọc Container' + label + ': ' + (jobCode || '') + '...', 25, true);
+
+      // Step A: Wait for Basic Registration box_info to render
+      let boxResult = { cont20: 0, cont40: 0, rawBoxInfo: '' };
+      for (let i = 0; i < 16; i++) {
+        boxResult = extractBoxInfoFromDoc(document);
+        if (boxResult.cont20 > 0 || boxResult.cont40 > 0) break;
+        const hasLabel = Array.from(document.querySelectorAll('td, th, label, span')).some(
+          (el) => isVisible(el) && normalizeText(el.innerText || el.textContent) === 'box_info'
+        );
+        if (hasLabel && i >= 3) break;
+        await sleep(300);
+      }
+
+      // Step B: Click "Billing POD" tab
+      updateHud('Đang mở Billing POD' + label + ' để lấy VND Sell...', 58, true);
+      const billingPodTab = findBillingPodTab(document);
+      let vndSell = 0;
+      let sellSource = 'no_billing_pod_tab';
+
+      if (billingPodTab) {
+        clickEl(billingPodTab, false);
+        await sleep(450);
+
+        // Wait for Billing POD tab panel & any nested iframe/datagrid to finish loading
+        let activePanel = getActiveTabPanel(document, billingPodTab);
+        for (let i = 0; i < 32; i++) {
+          activePanel = getActiveTabPanel(document, billingPodTab);
+          const loading = isPanelStillLoading(activePanel);
+          const found = !loading ? extractBillingPodVndSell(activePanel) : null;
+          if (found && isFinite(found.value)) {
+            vndSell = found.value;
+            sellSource = found.source;
+            break;
+          }
+          // If panel has rendered tables & is no longer loading for several ticks, try once more then exit
+          const panelText = normalizeText(
+            getPanelSearchRoots(activePanel)
+              .map((r) => r.innerText || '')
+              .join(' ')
+          );
+          if (!loading && panelText.length > 30 && i >= 10) {
+            const finalTry = extractBillingPodVndSell(activePanel);
+            if (finalTry && isFinite(finalTry.value)) {
+              vndSell = finalTry.value;
+              sellSource = finalTry.source;
+            } else {
+              sellSource = 'not_found_in_billing_pod';
+            }
+            break;
+          }
+          await sleep(350);
+        }
+      }
+
+      updateHud(
+        'Xong ' + (jobCode || 'Job') + ': 20ft=' + boxResult.cont20 + ', 40ft=' + boxResult.cont40 + ', Sell=' + Number(vndSell).toLocaleString('en-US'),
+        100,
+        false
+      );
+
+      return {
+        ok: true,
+        jobCode: jobCode || '',
+        cont20: boxResult.cont20,
+        cont40: boxResult.cont40,
+        sell: vndSell,
+        rawBoxInfo: boxResult.rawBoxInfo,
+        sellSource
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        jobCode: jobCode || '',
+        cont20: 0,
+        cont40: 0,
+        sell: 0,
+        error: err && err.message ? err.message : String(err)
+      };
+    }
+  }
+
+  // ==================== MAIN KML LOAD WORKFLOW ====================
+  async function runKmlSearchWorkflow(bookingNo) {
+    if (isRunning) {
+      return { ok: false, error: 'Đang thực hiện tải dữ liệu KML, vui lòng chờ hoàn tất.' };
+    }
+    isRunning = true;
+    const booking = String(bookingNo || '').trim();
+
+    try {
+      if (isLoginPage()) {
+        return {
+          ok: false,
+          error: 'Tab System KML chưa đăng nhập. Vui lòng đăng nhập http://kml.kimberryline.com/desktop/index trước rồi bấm Load lại.'
+        };
+      }
+
+      updateHud('Đang mở mục Shipment trên System KML...', 15, true);
+
+      // Step 1: Open Shipment window if not already open
+      let gridDoc = findShipmentGridDoc();
+      let queryInfo = findQueryDialogInfo();
+
+      if (!gridDoc && !queryInfo) {
+        const shipIcon = findShipmentDesktopIcon();
+        if (!shipIcon) {
+          updateHud('Không tìm thấy biểu tượng Shipment trên KML.', 100, false);
+          return {
+            ok: false,
+            error: 'Không tìm thấy biểu tượng Shipment trên trang KML. Hãy mở sẵn http://kml.kimberryline.com/desktop/index rồi thử lại.'
+          };
+        }
+        clickEl(shipIcon, false);
+        await sleep(650);
+        gridDoc = findShipmentGridDoc();
+        queryInfo = findQueryDialogInfo();
+        if (!gridDoc && !queryInfo) {
+          clickEl(shipIcon, true);
+        }
+
+        for (let i = 0; i < 28; i++) {
+          await sleep(400);
+          queryInfo = findQueryDialogInfo();
+          gridDoc = findShipmentGridDoc();
+          if (queryInfo || gridDoc) break;
+        }
+        await sleep(500);
+      }
+
+      if (!gridDoc && !queryInfo) {
+        updateHud('Chờ cửa sổ Shipment mở quá lâu.', 100, false);
+        return { ok: false, error: 'Chờ cửa sổ Shipment mở trên KML quá lâu. Hãy kiểm tra lại tab KML.' };
+      }
+
+      // Step 2: Open Query popup if not visible
+      queryInfo = findQueryDialogInfo();
+      if (!queryInfo && gridDoc) {
+        updateHud('Đang mở hộp thoại tìm kiếm (Search)...', 30, true);
+        const toolbarSearch = findShipmentToolbarSearchBtn(gridDoc);
+        if (toolbarSearch) {
+          clickEl(toolbarSearch, false);
+          for (let i = 0; i < 16; i++) {
+            await sleep(300);
+            queryInfo = findQueryDialogInfo();
+            if (queryInfo) break;
+          }
+        }
+      }
+
+      if (!queryInfo) {
+        updateHud('Không mở được bảng Query tìm kiếm trên KML.', 100, false);
+        return { ok: false, error: 'Không tìm thấy bảng Query (Search) trong Shipment trên KML.' };
+      }
+
+      // Step 3: Fill Booking No into Query popup & click Search
+      updateHud('Đang tìm Booking: ' + booking + '...', 48, true);
+      const qContainer = queryInfo.container;
+      const qDoc = queryInfo.doc;
+
+      const allTextInputs = Array.from(
+        qContainer.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"])')
+      ).filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
+
+      // Identify "4合1搜索" input (placeholder: bkg NO/MBL NO/container no/ref no)
+      const fourInOneInput = allTextInputs.find((inp) => {
+        const ph = normalizeText(inp.getAttribute('placeholder'));
+        return ph.includes('bkg no') || ph.includes('mbl no');
+      });
+
+      // Identify "BOOKING NO | like | <input>" row input (visible input right after "like" combo on the same row)
+      let bookingRowInput = null;
+      const bookingLabelNode = Array.from(qContainer.querySelectorAll('input, span, option, div, td')).find((el) => {
+        if (!isVisible(el)) return false;
+        const val = el.tagName === 'INPUT' ? normalizeText(el.value) : normalizeText(el.innerText || el.textContent);
+        return val === 'booking no';
+      });
+      if (bookingLabelNode) {
+        const bRect = bookingLabelNode.getBoundingClientRect();
+        const sameRowInputs = allTextInputs.filter((inp) => {
+          if (inp === fourInOneInput || inp === bookingLabelNode) return false;
+          if (inp.closest('.combo')) return false; // skip dropdown combobox inputs like "BOOKING NO" / "like"
+          const r = inp.getBoundingClientRect();
+          return Math.abs(r.top - bRect.top) <= 24 && r.left > bRect.left;
+        });
+        sameRowInputs.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+        if (sameRowInputs.length > 0) bookingRowInput = sameRowInputs[0];
+      }
+
+      // Find all visible "search" buttons inside Query popup
+      const searchBtns = Array.from(qContainer.querySelectorAll('button, input[type="button"], input[type="submit"], a, span')).filter((el) => {
+        if (!isVisible(el)) return false;
+        const t = el.tagName === 'INPUT' ? normalizeText(el.value) : normalizeText(el.innerText || el.textContent);
+        return t === 'search';
+      });
+      const innermostSearchBtns = searchBtns.filter((el) => !searchBtns.some((o) => o !== el && el.contains(o)));
+      const searchPool = innermostSearchBtns.length > 0 ? innermostSearchBtns : searchBtns;
+
+      // Capture current grid doc before clicking search
+      gridDoc = gridDoc || qDoc;
+      const prevRowSignature = getMainShipmentRows(gridDoc).map((r) => r.innerText).join('|');
+
+      let clickedSearchBtn = null;
+      if (bookingRowInput) {
+        if (fourInOneInput) setInputValue(fourInOneInput, '');
+        setInputValue(bookingRowInput, booking);
+        await sleep(180);
+        // Bottom big "search" button has largest width or lowest Y position
+        const sortedBottom = [...searchPool].sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width || b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+        clickedSearchBtn = sortedBottom[0];
+      } else if (fourInOneInput) {
+        setInputValue(fourInOneInput, booking);
+        await sleep(180);
+        const fRect = fourInOneInput.getBoundingClientRect();
+        clickedSearchBtn =
+          searchPool.find((b) => Math.abs(b.getBoundingClientRect().top - fRect.top) <= 24) ||
+          searchPool[0];
+      } else if (allTextInputs.length > 0) {
+        setInputValue(allTextInputs[0], booking);
+        await sleep(180);
+        clickedSearchBtn = searchPool[searchPool.length - 1] || searchPool[0];
+      }
+
+      if (!clickedSearchBtn) {
+        updateHud('Không tìm thấy nút Search trong bảng Query.', 100, false);
+        return { ok: false, error: 'Không tìm thấy nút Search trong hộp thoại Query của KML.' };
+      }
+
+      clickEl(clickedSearchBtn, false);
+      await sleep(700);
+
+      // Wait for loading mask to disappear and result row to appear
+      let sawMaskOrChange = false;
+      for (let i = 0; i < 32; i++) {
+        gridDoc = findShipmentGridDoc() || gridDoc;
+        if (isGridLoading(gridDoc)) {
+          sawMaskOrChange = true;
+          await sleep(350);
+          continue;
+        }
+        const rows = getMainShipmentRows(gridDoc);
+        const sig = rows.map((r) => r.innerText).join('|');
+        const qStillOpen = Boolean(findQueryDialogInfo());
+        if (!qStillOpen && rows.length > 0 && (sawMaskOrChange || sig !== prevRowSignature || i >= 4)) {
+          break;
+        }
+        await sleep(350);
+      }
+
+      gridDoc = findShipmentGridDoc() || gridDoc;
+      const resultRows = getMainShipmentRows(gridDoc);
+      if (resultRows.length === 0) {
+        updateHud('Không tìm thấy Booking ' + booking + ' trên KML.', 100, false);
+        return { ok: false, error: 'Không tìm thấy dữ liệu cho Booking "' + booking + '" trên System KML.' };
+      }
+
+      // Step 4: Click the "+" expand button on the first result row
+      updateHud('Đang bấm dấu + mở chi tiết Shipment...', 72, true);
+      const expander = findFirstExpander(gridDoc);
+      if (!expander) {
+        updateHud('Không tìm thấy nút dấu + mở chi tiết.', 100, false);
+        return { ok: false, error: 'Tìm thấy Booking trên KML nhưng không thấy nút dấu (+) để mở chi tiết.' };
+      }
+
+      const alreadyExpanded = expander.classList.contains('datagrid-row-collapse');
+      if (!alreadyExpanded) {
+        clickEl(expander, false);
+      }
+
+      // Step 5: Wait for subgrid detail rows to load & extract Consol + Job Codes (last -> first)
+      let extracted = null;
+      for (let i = 0; i < 28; i++) {
+        await sleep(380);
+        extracted = extractSubgridData(gridDoc, booking);
+        if (extracted && (extracted.jobCodes.length > 0 || extracted.consol)) {
+          break;
+        }
+      }
+
+      if (!extracted || (extracted.jobCodes.length === 0 && !extracted.consol)) {
+        updateHud('Không đọc được chi tiết Job Code / Consol từ KML.', 100, false);
+        return {
+          ok: false,
+          error: 'Đã bấm dấu (+) nhưng chưa đọc được cột Job No / Consol trên KML. Hãy kiểm tra lại bảng chi tiết.'
+        };
+      }
+
+      updateHud(
+        'Đã lấy Consol ' + (extracted.consol || '-') + ' & ' + extracted.jobCodes.length + ' Job Code! Đang mở chi tiết từng Job...',
+        20,
+        true
+      );
+
+      return {
+        ok: true,
+        consol: extracted.consol,
+        jobCodes: extracted.jobCodes,
+        items: extracted.items || []
+      };
+    } catch (err) {
+      updateHud('Lỗi tải KML: ' + (err && err.message ? err.message : String(err)), 100, false);
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    } finally {
+      isRunning = false;
+    }
+  }
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!message || !message.type) return;
+
+    if (message.type === 'KML_EXECUTE_SEARCH') {
+      runKmlSearchWorkflow(message.booking).then(sendResponse);
+      return true;
+    }
+
+    if (message.type === 'KML_SCRAPE_JOB_DETAIL') {
+      runScrapeJobDetailWorkflow(message.jobCode, message.index, message.total).then(sendResponse);
+      return true;
+    }
+
+    if (message.type === 'KML_DBLCLICK_SUBGRID_ROW') {
+      let clicked = false;
+      for (const d of getAllDocs()) {
+        const tr =
+          d.querySelector('tr[data-kb-kml-seq="' + message.seq + '"]') ||
+          (message.jobCode ? d.querySelector('tr[data-kb-kml-job="' + message.jobCode + '"]') : null);
+        if (tr) {
+          const targetCell = tr.querySelector('td[field]') || tr.querySelector('td') || tr;
+          clickEl(targetCell, true);
+          clicked = true;
+          break;
+        }
+      }
+      sendResponse({ ok: clicked });
+      return true;
+    }
+
+    if (message.type === 'KML_UPDATE_HUD') {
+      updateHud(message.text || '', message.percent, message.keepVisible !== false);
+      sendResponse({ ok: true });
+      return true;
+    }
+  });
+})();
+`;
+
 const POPUP_HTML = `<!doctype html>
 <html lang="vi">
   <head>
     <meta charset="UTF-8" />
-    <title>Kimberry AMIS Auto-Fill</title>
+    <title>Kimberry AMIS & KML Extension</title>
     <style>
       body {
         width: 280px;
@@ -1692,8 +3430,8 @@ const POPUP_HTML = `<!doctype html>
     </style>
   </head>
   <body>
-    <div class="title">Kimberry → MISA AMIS v${AMIS_EXTENSION_VERSION}</div>
-    <div class="desc">Bấm nút <b>Nhập vào AMIS</b> trên trang Debit Note để tự động điền Chứng từ bán hàng vào tab AMIS.</div>
+    <div class="title">Kimberry AMIS & KML v${AMIS_EXTENSION_VERSION}</div>
+    <div class="desc">Hỗ trợ tự động điền <b>MISA AMIS</b> (Debit Note) và tự động tải <b>Consol / Job Code / Container / VND Sell (Billing POD)</b> từ System KML (Thanh toán).</div>
     <div class="card" id="last-info">Đang kiểm tra dữ liệu gần nhất...</div>
     <button id="replay-btn" disabled>Điền lại phiếu gần nhất vào AMIS</button>
     <div class="status" id="status"></div>
@@ -1733,20 +3471,18 @@ const POPUP_JS = `document.addEventListener('DOMContentLoaded', async () => {
 });
 `;
 
-const README_TXT = `HƯỚNG DẪN CÀI ĐẶT TIỆN ÍCH CHROME: KIMBERRY -> MISA AMIS AUTO-FILL
+const README_TXT = `HƯỚNG DẪN CÀI ĐẶT TIỆN ÍCH CHROME: KIMBERRY -> MISA AMIS & SYSTEM KML
 ====================================================================
 
 Bước 1: Giải nén tệp ZIP này ra một thư mục cố định (ví dụ: D:\\Kimberry-AMIS-Extension).
 Bước 2: Mở Google Chrome, gõ lên thanh địa chỉ: chrome://extensions rồi nhấn Enter.
 Bước 3: Bật công tắc "Developer mode" (Chế độ dành cho nhà phát triển) ở góc trên bên phải.
 Bước 4: Bấm nút "Load unpacked" (Tải tiện ích đã giải nén) -> chọn thư mục vừa giải nén ở Bước 1.
-Bước 5: Tải lại (F5) cả tab Kimberry (Debit Note) và tab MISA AMIS (https://actapp.misa.vn/app/SA/SAVoucher).
+Bước 5: Tải lại (F5) tab Kimberry, tab MISA AMIS (https://actapp.misa.vn/app/SA/SAVoucher) và tab KML (http://kml.kimberryline.com/desktop/index).
 
-Cách sử dụng:
-- Đăng nhập sẵn MISA AMIS Kế toán trên một tab Chrome.
-- Tại trang Debit Note trên Kimberry, chọn Job -> bấm nút "Nhập vào AMIS" -> kiểm tra thông tin -> bấm "Gửi & Tự điền sang AMIS".
-- Tiện ích sẽ tự chuyển sang tab AMIS, bấm Thêm (để AMIS tự cấp số chứng từ mới nhất), tự điền Mã KH, Diễn giải, B/L, các dòng phí, Công trình và Note tàu/cảng.
-- Kiểm tra lại Tổng tiền thanh toán trên AMIS rồi tự bấm "Cất".
+Tính năng:
+1. Tự động nhập Chứng từ bán hàng MISA AMIS từ trang Debit Note.
+2. Tự động tải Consol (KML00...), danh sách Job Code (từ hàng cuối đến hàng đầu), số Container (20'/40' từ box_info) và VND Sell (từ Billing POD) trên System KML vào form "Nhập Job từ Thanh toán".
 `;
 
 export async function downloadAmisExtensionZip(): Promise<void> {
@@ -1758,6 +3494,7 @@ export async function downloadAmisExtensionZip(): Promise<void> {
   folder.file('background.js', BACKGROUND_JS);
   folder.file('bridge.js', BRIDGE_JS);
   folder.file('amis_filler.js', AMIS_FILLER_JS);
+  folder.file('kml_loader.js', KML_LOADER_JS);
   folder.file('popup.html', POPUP_HTML);
   folder.file('popup.js', POPUP_JS);
   folder.file('HUONG_DAN_CAI_DAT.txt', README_TXT);
