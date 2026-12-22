@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.3.0';
+export const AMIS_EXTENSION_VERSION = '1.4.0';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 
 export interface AmisVoucherLinePayload {
@@ -176,6 +176,120 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       await chrome.tabs.update(targetTab.id, { active: true });
       const res = await sendFillToTab(targetTab.id, data.lastAmisPayload);
       sendResponse(res);
+    })();
+    return true;
+  }
+
+  if (message.type === 'AMIS_SET_MAIN_WORLD_NUMBER') {
+    (async () => {
+      try {
+        const tabId = _sender && _sender.tab ? _sender.tab.id : null;
+        if (!tabId) {
+          sendResponse({ ok: false });
+          return;
+        }
+        const results = await chrome.scripting.executeScript({
+          target: { tabId },
+          world: 'MAIN',
+          args: [message.targetId, message.value],
+          func: (targetId, numVal) => {
+            const el = document.querySelector('[data-kb-num-target="' + targetId + '"]');
+            if (!el) return { ok: false, reason: 'not_found' };
+            let updated = false;
+
+            // 1) Global AutoNumeric registry
+            try {
+              if (window.AutoNumeric && typeof window.AutoNumeric.getAutoNumericElement === 'function') {
+                const an = window.AutoNumeric.getAutoNumericElement(el);
+                if (an && typeof an.set === 'function') {
+                  an.set(numVal);
+                  updated = true;
+                }
+              }
+            } catch {}
+
+            // 2) Direct AutoNumeric instance on input element
+            try {
+              const directAn = el.autoNumeric || el._autoNumeric || el.anElement;
+              if (directAn && typeof directAn.set === 'function') {
+                directAn.set(numVal);
+                updated = true;
+              }
+            } catch {}
+
+            // 3) Walk up DOM to MISA's Vue 2 / Vue 3 ms-number component and emit real model update
+            let cur = el;
+            for (let depth = 0; depth < 7 && cur; depth++) {
+              if (cur.__vue__) {
+                const vm = cur.__vue__;
+                const name = String((vm.$options && (vm.$options.name || vm.$options._componentTag)) || '').toLowerCase();
+                const hasNumericApi =
+                  Boolean(vm.autoNumeric || vm.anElement || vm._autoNumeric) ||
+                  name.includes('number') ||
+                  name.includes('currency') ||
+                  (vm.$props && ('value' in vm.$props || 'modelValue' in vm.$props));
+                if (hasNumericApi) {
+                  try {
+                    const an = vm.autoNumeric || vm.anElement || vm._autoNumeric;
+                    if (an && typeof an.set === 'function') an.set(numVal);
+                  } catch {}
+                  try {
+                    if (typeof vm.setValue === 'function') vm.setValue(numVal);
+                    else if (typeof vm.updateValue === 'function') vm.updateValue(numVal);
+                  } catch {}
+                  try {
+                    if (typeof vm.$emit === 'function') {
+                      vm.$emit('input', numVal);
+                      vm.$emit('update:modelValue', numVal);
+                      vm.$emit('change', numVal);
+                    }
+                  } catch {}
+                  updated = true;
+                  break;
+                }
+              }
+
+              if (cur.__vueParentComponent) {
+                const comp = cur.__vueParentComponent;
+                const name = String((comp.type && (comp.type.name || comp.type.__name)) || '').toLowerCase();
+                const proxy = comp.proxy || {};
+                const props = comp.props || {};
+                const hasNumericApi =
+                  Boolean(proxy.autoNumeric || proxy.anElement || (comp.setupState && comp.setupState.autoNumeric)) ||
+                  name.includes('number') ||
+                  name.includes('currency') ||
+                  'modelValue' in props ||
+                  'value' in props;
+                if (hasNumericApi) {
+                  try {
+                    const an = proxy.autoNumeric || proxy.anElement || (comp.setupState && comp.setupState.autoNumeric);
+                    if (an && typeof an.set === 'function') an.set(numVal);
+                  } catch {}
+                  try {
+                    if (typeof comp.emit === 'function') {
+                      comp.emit('update:modelValue', numVal);
+                      comp.emit('input', numVal);
+                      comp.emit('change', numVal);
+                    }
+                  } catch {}
+                  updated = true;
+                  break;
+                }
+              }
+              cur = cur.parentElement;
+            }
+
+            if (updated) {
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            return { ok: updated, value: el.value };
+          }
+        });
+        sendResponse((results && results[0] && results[0].result) || { ok: false });
+      } catch (err) {
+        sendResponse({ ok: false, error: err && err.message ? err.message : String(err) });
+      }
     })();
     return true;
   }
@@ -420,7 +534,29 @@ const AMIS_FILLER_JS = `(() => {
     return true;
   }
 
-  // Fill MISA numeric inputs (Số lượng, Đơn giá) cleanly via execCommand('insertText') + fallbacks
+  function setNumberInMainWorld(inputEl, numVal) {
+    return new Promise((resolve) => {
+      try {
+        const targetId = 'kb_num_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+        inputEl.setAttribute('data-kb-num-target', targetId);
+        chrome.runtime.sendMessage(
+          {
+            type: 'AMIS_SET_MAIN_WORLD_NUMBER',
+            targetId,
+            value: numVal
+          },
+          (res) => {
+            inputEl.removeAttribute('data-kb-num-target');
+            resolve(Boolean(res && res.ok));
+          }
+        );
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  // Fill MISA numeric inputs (Số lượng, Đơn giá) and VERIFY value persists AFTER real blur!
   async function fillNumericCell(inputEl, numericValue) {
     if (!inputEl) return false;
     const num = Number(numericValue);
@@ -438,6 +574,7 @@ const AMIS_FILLER_JS = `(() => {
     const matchesTarget = () => {
       const curNum = parseMisaNumber(inputEl.value);
       if (Number.isFinite(curNum) && Math.abs(curNum - num) < 0.001) return true;
+      if (num === 0) return curNum === 0;
       const curDigits = String(inputEl.value || '').replace(/[^0-9]/g, '');
       return Boolean(digitsOnly && curDigits.startsWith(digitsOnly));
     };
@@ -445,11 +582,6 @@ const AMIS_FILLER_JS = `(() => {
     if (num !== 0 && matchesTarget()) {
       return true;
     }
-
-    inputEl.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
-    clickElement(inputEl);
-    inputEl.focus();
-    await sleep(110);
 
     const selectAllInInput = () => {
       try {
@@ -462,56 +594,80 @@ const AMIS_FILLER_JS = `(() => {
       }
     };
 
+    const commitAndBlur = async () => {
+      inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+      inputEl.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      try {
+        inputEl.blur();
+      } catch {}
+      inputEl.dispatchEvent(new Event('blur', { bubbles: false }));
+      await sleep(140);
+    };
+
+    inputEl.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
+
+    // Layer 1: Real ClipboardEvent('paste') (AutoNumeric & MISA ms-number listen directly to paste!)
+    clickElement(inputEl, true);
+    inputEl.focus();
+    await sleep(90);
+    selectAllInInput();
+    try {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', strVal);
+      inputEl.dispatchEvent(
+        new ClipboardEvent('paste', {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt
+        })
+      );
+    } catch {}
+    await sleep(90);
+    await commitAndBlur();
+    if (matchesTarget()) {
+      return true;
+    }
+
+    // Layer 2: Direct MAIN-world AutoNumeric / Vue ms-number model commit
+    clickElement(inputEl, true);
+    inputEl.focus();
+    await sleep(80);
+    await setNumberInMainWorld(inputEl, num);
+    await sleep(90);
+    await commitAndBlur();
+    if (matchesTarget()) {
+      return true;
+    }
+
+    // Layer 3: Character-by-character typing with real keyCode/charCode + insertText + blur
+    clickElement(inputEl, true);
+    inputEl.focus();
+    await sleep(90);
     selectAllInInput();
     try {
       document.execCommand('delete', false);
     } catch {}
     await sleep(40);
-    try {
-      document.execCommand('insertText', false, strVal);
-    } catch {}
-    await sleep(70);
-
-    // Fallback 1: type character-by-character for strict Vue/AutoNumeric numeric masks
-    if (!matchesTarget()) {
-      selectAllInInput();
-      pressKey(inputEl, 'Backspace', 'Backspace', 8);
-      setNativeValue(inputEl, '');
-      inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }));
-      await sleep(30);
-      for (const ch of strVal) {
-        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true }));
-        let inserted = false;
-        try {
-          inserted = document.execCommand('insertText', false, ch);
-        } catch {}
-        if (!inserted) {
-          setNativeValue(inputEl, (inputEl.value || '') + ch);
-          inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch }));
-        }
-        inputEl.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
+    for (const ch of strVal) {
+      const kc = ch.charCodeAt(0);
+      const code = ch >= '0' && ch <= '9' ? 'Digit' + ch : ch === ',' ? 'Comma' : 'Period';
+      const kOpts = { key: ch, code, keyCode: kc, charCode: kc, which: kc, bubbles: true, cancelable: true };
+      inputEl.dispatchEvent(new KeyboardEvent('keydown', kOpts));
+      inputEl.dispatchEvent(new KeyboardEvent('keypress', kOpts));
+      let inserted = false;
+      try {
+        inserted = document.execCommand('insertText', false, ch);
+      } catch {}
+      if (!inserted) {
+        setNativeValue(inputEl, (inputEl.value || '') + ch);
+        inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch }));
       }
-      await sleep(70);
+      inputEl.dispatchEvent(new KeyboardEvent('keyup', kOpts));
+      await sleep(18);
     }
-
-    // Fallback 2: direct native setter + InputEvent
-    if (!matchesTarget()) {
-      setNativeValue(inputEl, strVal);
-      inputEl.dispatchEvent(
-        new InputEvent('input', {
-          bubbles: true,
-          cancelable: true,
-          inputType: 'insertText',
-          data: strVal
-        })
-      );
-      await sleep(60);
-    }
-
-    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
-    inputEl.dispatchEvent(new Event('blur', { bubbles: true }));
-    await sleep(120);
-    return true;
+    await sleep(80);
+    await commitAndBlur();
+    return matchesTarget();
   }
 
   function findOpenDropdownItems() {
@@ -942,16 +1098,35 @@ const AMIS_FILLER_JS = `(() => {
     return best;
   }
 
-  function deleteRowByTrashIcon(row) {
+  async function deleteRowByTrashIcon(row) {
     if (!row) return false;
+    row.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'end' });
+    await sleep(60);
     const tds = Array.from(row.querySelectorAll('td'));
     const lastTd = tds[tds.length - 1];
     if (!lastTd) return false;
-    const trash =
-      lastTd.querySelector('button, [role="button"], .mi-delete, [class*="delete"], [class*="trash"], svg, i, div') ||
+    lastTd.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'end' });
+    await sleep(50);
+
+    const primaryTargets = Array.from(
+      lastTd.querySelectorAll('button, [role="button"], .mi-delete, [class*="delete"], [class*="trash"], [class*="remove"], [title*="Xóa"], [title*="xóa"]')
+    ).filter(isVisible);
+
+    // Prefer the clickable button/icon wrapper
+    const target =
+      primaryTargets.find((el) => el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') ||
+      primaryTargets[0] ||
+      lastTd.querySelector('svg, i, div') ||
       lastTd;
-    if (trash) {
-      clickElement(trash, true);
+
+    if (target) {
+      clickElement(target, true);
+      await sleep(220);
+      // If row is still connected, try clicking its parent wrapper inside lastTd
+      if (row.isConnected && target.parentElement && lastTd.contains(target.parentElement) && target.parentElement !== lastTd) {
+        clickElement(target.parentElement, true);
+        await sleep(220);
+      }
       return true;
     }
     return false;
@@ -1311,30 +1486,11 @@ const AMIS_FILLER_JS = `(() => {
         return noteRow;
       }
 
-      // Step 6: Top Note (B/L: ...) -> Click "Thêm ghi chú", fill B/L, then delete blank fee row(s) ABOVE it
+      // Step 6: Top Note (B/L: ...) -> Click "Thêm ghi chú", fill B/L (blank Row 1 above it will be deleted after all rows are filled)
       if (payload.topNote) {
         if (stopRequested) return;
         updateHud('Đang bấm "Thêm ghi chú" và điền: ' + payload.topNote, 46, totalText, true);
-        const noteRow = await insertNoteRow(payload.topNote);
-        if (payload.clearExistingRows) {
-          await sleep(240);
-          const rowsAfterNote = getDataRows(table);
-          const noteNorm = normalizeText(payload.topNote);
-          let noteIdx = noteRow ? rowsAfterNote.indexOf(noteRow) : -1;
-          if (noteIdx === -1) {
-            noteIdx = rowsAfterNote.findIndex((tr) => normalizeText(tr.innerText).includes(noteNorm));
-          }
-          // Delete any blank fee row(s) ABOVE the newly inserted B/L note row (never delete the note row itself)
-          for (let rIdx = noteIdx - 1; rIdx >= 0; rIdx--) {
-            const candidate = rowsAfterNote[rIdx];
-            const candTxt = normalizeText(candidate.innerText);
-            if (candTxt.includes(noteNorm)) continue;
-            if (isBlankFeeRow(candidate, colMap)) {
-              deleteRowByTrashIcon(candidate);
-              await sleep(240);
-            }
-          }
-        }
+        await insertNoteRow(payload.topNote);
       } else if (payload.clearExistingRows) {
         const clearBtn = findButtonByText(['xóa hết dòng'], voucherRoot);
         if (clearBtn) {
@@ -1430,6 +1586,27 @@ const AMIS_FILLER_JS = `(() => {
         if (stopRequested) return;
         updateHud(\`Đang thêm ghi chú cuối (\${i + 1}/\${bottomNotes.length})...\`, 88 + Math.round(((i + 1) / bottomNotes.length) * 10), totalText, true);
         await insertNoteRow(bottomNotes[i]);
+      }
+
+      // Step 9: Delete blank Row 1 (above B/L note / first filled fee row) AFTER all rows are entered
+      if (payload.clearExistingRows) {
+        updateHud('Đang xóa hàng trống #1 phía trên ghi chú...', 98, totalText, true);
+        await sleep(220);
+        const topNoteNorm = normalizeText(payload.topNote || '');
+        for (let pass = 0; pass < 3; pass++) {
+          const allRows = getDataRows(table);
+          if (allRows.length <= 1) break;
+          const firstRow = allRows[0];
+          const firstRowNum = normalizeText(firstRow.querySelectorAll('td')[0]?.innerText || '');
+          const firstRowText = normalizeText(firstRow.innerText);
+          // Only delete if row 0 is a numbered blank fee row (empty Mã hàng & empty Tên hàng) and NOT a note row
+          if (firstRowNum !== '' && (!topNoteNorm || !firstRowText.includes(topNoteNorm)) && isBlankFeeRow(firstRow, colMap)) {
+            await deleteRowByTrashIcon(firstRow);
+            await sleep(260);
+          } else {
+            break;
+          }
+        }
       }
 
       // Blur active cell cleanly so AMIS finishes recalculating totals

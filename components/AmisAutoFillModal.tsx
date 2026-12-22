@@ -388,7 +388,7 @@ export const AmisAutoFillModal: React.FC<AmisAutoFillModalProps> = ({
                       Đã có bản cập nhật Extension v{AMIS_EXTENSION_VERSION} (đang dùng v{extensionVersion})
                     </p>
                     <p className="text-blue-800/90">
-                      Bản mới sửa nút <strong>Thêm</strong> trên danh sách Bán hàng, điền chuẩn ghi chú đầu <strong>B/L</strong> và căn chính xác cột <strong>Đơn giá</strong>. Tải lại ZIP giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions.
+                      Bản mới sửa lỗi <strong>Đơn giá</strong> bị reset về 0 sau khi rời ô và tự động xóa hàng trống <strong>#1</strong> sau khi nhập xong. Tải lại ZIP giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions.
                     </p>
                   </div>
                   <button
