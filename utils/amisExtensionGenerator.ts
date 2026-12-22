@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.6.0';
+export const AMIS_EXTENSION_VERSION = '1.6.1';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 
@@ -2253,19 +2253,32 @@ const KML_LOADER_JS = `(() => {
 
   function findQueryDialogInfo() {
     for (const doc of getAllDocs()) {
-      const candidates = Array.from(doc.querySelectorAll('.window, .panel, form, .dialog-content, div')).filter((el) => {
+      // 1) Strongly prefer the full EasyUI Query window/dialog that contains BOTH the top 4合1搜索 row AND the bottom "reset" button
+      const fullDialogs = Array.from(doc.querySelectorAll('.window, .panel, .dialog-content, form, div')).filter((el) => {
         if (!isVisible(el)) return false;
         const txt = normalizeText(el.innerText || '');
-        return (
-          (txt.includes('4合1搜索') || txt.includes('booking no')) &&
-          txt.includes('search')
-        );
+        const hasSearch = txt.includes('search');
+        const hasReset = txt.includes('reset');
+        const hasFourOrBooking = txt.includes('4合1搜索') || txt.includes('booking no') || txt.includes('query');
+        if (!hasSearch || !hasReset || !hasFourOrBooking) return false;
+        const visibleInputs = Array.from(
+          el.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"])')
+        ).filter(isVisible);
+        return visibleInputs.length >= 2;
       });
-      if (candidates.length > 0) {
-        // Pick innermost dialog container that still contains the inputs and search buttons
-        candidates.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
-        const container = candidates.find((c) => c.querySelector('input[type="text"], input:not([type])')) || candidates[0];
-        return { doc, container };
+      if (fullDialogs.length > 0) {
+        fullDialogs.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+        return { doc, container: fullDialogs[0] };
+      }
+
+      // 2) Fallback: EasyUI .window whose title is "Query"
+      const queryWin = Array.from(doc.querySelectorAll('.window')).find((w) => {
+        if (!isVisible(w)) return false;
+        const title = normalizeText(w.querySelector('.panel-title')?.innerText || '');
+        return title === 'query' || title.includes('query');
+      });
+      if (queryWin) {
+        return { doc, container: queryWin };
       }
     }
     return null;
@@ -3188,39 +3201,101 @@ const KML_LOADER_JS = `(() => {
         qContainer.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"])')
       ).filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
 
-      // Identify "4合1搜索" input (placeholder: bkg NO/MBL NO/container no/ref no)
-      const fourInOneInput = allTextInputs.find((inp) => {
+      // Identify "4合1搜索" input (top row: placeholder bkg NO/MBL NO... OR on same row as "4合1搜索" text)
+      let fourInOneInput = allTextInputs.find((inp) => {
         const ph = normalizeText(inp.getAttribute('placeholder'));
         return ph.includes('bkg no') || ph.includes('mbl no');
       });
-
-      // Identify "BOOKING NO | like | <input>" row input (visible input right after "like" combo on the same row)
-      let bookingRowInput = null;
-      const bookingLabelNode = Array.from(qContainer.querySelectorAll('input, span, option, div, td')).find((el) => {
-        if (!isVisible(el)) return false;
-        const val = el.tagName === 'INPUT' ? normalizeText(el.value) : normalizeText(el.innerText || el.textContent);
-        return val === 'booking no';
-      });
-      if (bookingLabelNode) {
-        const bRect = bookingLabelNode.getBoundingClientRect();
-        const sameRowInputs = allTextInputs.filter((inp) => {
-          if (inp === fourInOneInput || inp === bookingLabelNode) return false;
-          if (inp.closest('.combo')) return false; // skip dropdown combobox inputs like "BOOKING NO" / "like"
-          const r = inp.getBoundingClientRect();
-          return Math.abs(r.top - bRect.top) <= 24 && r.left > bRect.left;
+      if (!fourInOneInput) {
+        const fourLabel = Array.from(qContainer.querySelectorAll('span, label, td, div')).find((el) => {
+          if (!isVisible(el)) return false;
+          const t = normalizeText(el.innerText || el.textContent);
+          return t === '4合1搜索:' || t === '4合1搜索';
         });
-        sameRowInputs.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-        if (sameRowInputs.length > 0) bookingRowInput = sameRowInputs[0];
+        if (fourLabel) {
+          const flRect = fourLabel.getBoundingClientRect();
+          fourInOneInput = allTextInputs.find((inp) => {
+            const r = inp.getBoundingClientRect();
+            return Math.abs(r.top - flRect.top) <= 22 && r.left >= flRect.left;
+          });
+        }
       }
 
-      // Find all visible "search" buttons inside Query popup
-      const searchBtns = Array.from(qContainer.querySelectorAll('button, input[type="button"], input[type="submit"], a, span')).filter((el) => {
+      const isDropdownInput = (inp) => {
+        if (inp.closest('.combo')) return true;
+        const v = normalizeText(inp.value);
+        return v === 'booking no' || v === 'like' || v === '=' || v === 'equal';
+      };
+
+      // Candidate non-dropdown inputs excluding "4合1搜索"
+      const nonComboInputs = allTextInputs.filter((inp) => inp !== fourInOneInput && !isDropdownInput(inp));
+
+      // Identify "BOOKING NO | like | <input>" row input via 3 robust locators
+      let bookingRowInput = null;
+
+      // Locator A: Same horizontal row & to the right of "BOOKING NO" or "like" dropdown
+      const rowAnchor = Array.from(qContainer.querySelectorAll('input, select, span, div, td')).find((el) => {
         if (!isVisible(el)) return false;
+        let val = '';
+        if (el.tagName === 'INPUT') {
+          val = normalizeText(el.value);
+        } else if (el.tagName === 'SELECT') {
+          const opt = el.options && el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
+          val = normalizeText((opt && opt.text) || el.value);
+        } else if (el.children.length === 0) {
+          val = normalizeText(el.innerText || el.textContent);
+        }
+        return val === 'booking no' || val === 'like';
+      });
+      if (rowAnchor) {
+        const aRect = rowAnchor.getBoundingClientRect();
+        const sameRow = nonComboInputs.filter((inp) => {
+          const r = inp.getBoundingClientRect();
+          return Math.abs(r.top - aRect.top) <= 28 && r.left > aRect.left;
+        });
+        sameRow.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+        if (sameRow.length > 0) bookingRowInput = sameRow[0];
+      }
+
+      // Locator B: Immediately to the left of the "+" button on the BOOKING NO search row
+      if (!bookingRowInput) {
+        const plusBtn = Array.from(qContainer.querySelectorAll('button, input[type="button"], a, span')).find((el) => {
+          if (!isVisible(el)) return false;
+          const t = el.tagName === 'INPUT' ? normalizeText(el.value) : normalizeText(el.innerText || el.textContent);
+          return t === '+';
+        });
+        if (plusBtn) {
+          const pRect = plusBtn.getBoundingClientRect();
+          const leftOfPlus = nonComboInputs.filter((inp) => {
+            const r = inp.getBoundingClientRect();
+            return Math.abs(r.top - pRect.top) <= 28 && r.left < pRect.left;
+          });
+          leftOfPlus.sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left);
+          if (leftOfPlus.length > 0) bookingRowInput = leftOfPlus[0];
+        }
+      }
+
+      // Locator C: First visible non-dropdown input positioned BELOW the 4合1搜索 input
+      if (!bookingRowInput && fourInOneInput && nonComboInputs.length > 0) {
+        const fRect = fourInOneInput.getBoundingClientRect();
+        const below = nonComboInputs.filter((inp) => inp.getBoundingClientRect().top > fRect.bottom - 4);
+        below.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top || a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+        if (below.length > 0) bookingRowInput = below[0];
+      }
+
+      // Find clickable "search" buttons inside Query popup (exclude plain text label "search" on left of BOOKING NO)
+      const clickableBtns = Array.from(
+        qContainer.querySelectorAll('button, input[type="button"], input[type="submit"], a.l-btn, a.easyui-linkbutton, a')
+      ).filter(isVisible);
+
+      const searchBtns = clickableBtns.filter((el) => {
         const t = el.tagName === 'INPUT' ? normalizeText(el.value) : normalizeText(el.innerText || el.textContent);
         return t === 'search';
       });
-      const innermostSearchBtns = searchBtns.filter((el) => !searchBtns.some((o) => o !== el && el.contains(o)));
-      const searchPool = innermostSearchBtns.length > 0 ? innermostSearchBtns : searchBtns;
+      const resetBtn = clickableBtns.find((el) => {
+        const t = el.tagName === 'INPUT' ? normalizeText(el.value) : normalizeText(el.innerText || el.textContent);
+        return t === 'reset';
+      });
 
       // Capture current grid doc before clicking search
       gridDoc = gridDoc || qDoc;
@@ -3230,21 +3305,34 @@ const KML_LOADER_JS = `(() => {
       if (bookingRowInput) {
         if (fourInOneInput) setInputValue(fourInOneInput, '');
         setInputValue(bookingRowInput, booking);
-        await sleep(180);
-        // Bottom big "search" button has largest width or lowest Y position
-        const sortedBottom = [...searchPool].sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width || b.getBoundingClientRect().top - a.getBoundingClientRect().top);
-        clickedSearchBtn = sortedBottom[0];
+        bookingRowInput.dispatchEvent(new Event('blur', { bubbles: true }));
+        await sleep(200);
+
+        // Pick the big bottom "search" button (same row & to the left of "reset", else widest/lowest search button)
+        if (resetBtn) {
+          const rRect = resetBtn.getBoundingClientRect();
+          clickedSearchBtn = searchBtns.find((btn) => {
+            const br = btn.getBoundingClientRect();
+            return Math.abs(br.top - rRect.top) <= 26 && br.left < rRect.left;
+          });
+        }
+        if (!clickedSearchBtn && searchBtns.length > 0) {
+          const sortedBottom = [...searchBtns].sort(
+            (a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width || b.getBoundingClientRect().top - a.getBoundingClientRect().top
+          );
+          clickedSearchBtn = sortedBottom[0];
+        }
       } else if (fourInOneInput) {
         setInputValue(fourInOneInput, booking);
         await sleep(180);
         const fRect = fourInOneInput.getBoundingClientRect();
         clickedSearchBtn =
-          searchPool.find((b) => Math.abs(b.getBoundingClientRect().top - fRect.top) <= 24) ||
-          searchPool[0];
+          searchBtns.find((b) => Math.abs(b.getBoundingClientRect().top - fRect.top) <= 24) ||
+          searchBtns[0];
       } else if (allTextInputs.length > 0) {
         setInputValue(allTextInputs[0], booking);
         await sleep(180);
-        clickedSearchBtn = searchPool[searchPool.length - 1] || searchPool[0];
+        clickedSearchBtn = searchBtns[searchBtns.length - 1] || searchBtns[0];
       }
 
       if (!clickedSearchBtn) {
