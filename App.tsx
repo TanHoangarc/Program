@@ -12,7 +12,7 @@ import { useNotification } from './contexts/NotificationContext';
 import axios from 'axios';
 import { removeUserHeartbeat, registerUserHeartbeat, setUserAvatar, getUserAvatar } from './utils/userAvatar';
 
-import { JobData, Customer, ShippingLine, UserAccount, PaymentRequest, SalaryRecord, InvestmentRecord, SettlementRecord, TaskRecord, WebNfcProfile, YearlyConfig, INITIAL_JOB, HeaderMessage, HeaderNotification } from './types';
+import { JobData, Customer, ShippingLine, UserAccount, PaymentRequest, SalaryRecord, InvestmentRecord, SettlementRecord, TaskRecord, DisbursementRecord, WebNfcProfile, YearlyConfig, INITIAL_JOB, HeaderMessage, HeaderNotification } from './types';
 import { MOCK_DATA, MOCK_CUSTOMERS, MOCK_SHIPPING_LINES, BASE_URL_PREFIX } from './constants';
 
 // Lazy-load heavy post-login pages so LoginPage renders immediately on mobile without parsing 8MB+ of PDF/Excel libs
@@ -37,6 +37,7 @@ const YearlyProfitPage = lazy(() => import('./pages/YearlyProfitPage').then(m =>
 const DebtManagement = lazy(() => import('./pages/DebtManagement').then(m => ({ default: m.DebtManagement })));
 const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage').then(m => ({ default: m.ApiKeysPage })));
 const TaskPlannerPage = lazy(() => import('./pages/TaskPlannerPage').then(m => ({ default: m.TaskPlannerPage })));
+const DisbursementPage = lazy(() => import('./pages/DisbursementPage').then(m => ({ default: m.DisbursementPage })));
 
 // Safe storage helpers to prevent iOS Safari QuotaExceededError / Private Mode SecurityError crashes
 const safeStorageSet = (key: string, value: string, useSession = false) => {
@@ -87,6 +88,7 @@ const AUTH_CHANNEL_NAME = 'kimberry_auth_channel';
 const INVESTMENTS_CONFIG_YEAR = 9998;
 const SETTLEMENTS_CONFIG_YEAR = 9997;
 const TASKS_CONFIG_YEAR = 9996;
+const DISBURSEMENTS_CONFIG_YEAR = 9995;
 
 const parseBackupListFromServer = <T,>(
   configs: any,
@@ -176,7 +178,7 @@ const App: React.FC = () => {
   const [sessionError, setSessionError] = useState('');
 
   // --- APP STATE ---
-  const [currentPage, setCurrentPage] = useState<'entry' | 'reports' | 'debt' | 'booking' | 'demurrage' | 'amis-thu' | 'amis-chi' | 'amis-ban' | 'amis-mua' | 'data-lines' | 'data-customers' | 'system' | 'lookup' | 'payment' | 'cvhc' | 'debit-note' | 'salary' | 'investment' | 'settlement' | 'tasks' | 'tool-ai' | 'nfc' | 'bank-tcb' | 'bank-mb' | 'yearly-profit' | 'api-keys'>(() => {
+  const [currentPage, setCurrentPage] = useState<'entry' | 'reports' | 'debt' | 'booking' | 'demurrage' | 'amis-thu' | 'amis-chi' | 'amis-ban' | 'amis-mua' | 'data-lines' | 'data-customers' | 'system' | 'lookup' | 'payment' | 'cvhc' | 'debit-note' | 'salary' | 'investment' | 'settlement' | 'tasks' | 'disbursement' | 'tool-ai' | 'nfc' | 'bank-tcb' | 'bank-mb' | 'yearly-profit' | 'api-keys'>(() => {
       try {
           const savedUserStr = localStorage.getItem('kb_user') || sessionStorage.getItem('kb_user');
           if (savedUserStr) {
@@ -775,13 +777,24 @@ const App: React.FC = () => {
       }
   });
 
+  // --- DISBURSEMENT STATE (GIẢI NGÂN / TÀI KHOẢN THẤU CHI) ---
+  const [disbursements, setDisbursements] = useState<DisbursementRecord[]>(() => {
+      try {
+          const saved = localStorage.getItem('kb_disbursements');
+          const parsed = saved ? JSON.parse(saved) : [];
+          return Array.isArray(parsed) ? parsed : [];
+      } catch {
+          return [];
+      }
+  });
+
   // --- YEARLY CONFIG STATE (PROFIT PAGE) ---
   const [yearlyConfigs, setYearlyConfigs] = useState<YearlyConfig[]>(() => {
       try {
           const saved = localStorage.getItem('kb_yearly_configs');
           const parsed = saved ? JSON.parse(saved) : [];
           return Array.isArray(parsed)
-              ? parsed.filter((c: any) => c?.year !== INVESTMENTS_CONFIG_YEAR && c?.year !== SETTLEMENTS_CONFIG_YEAR && c?.year !== TASKS_CONFIG_YEAR)
+              ? parsed.filter((c: any) => c?.year !== INVESTMENTS_CONFIG_YEAR && c?.year !== SETTLEMENTS_CONFIG_YEAR && c?.year !== TASKS_CONFIG_YEAR && c?.year !== DISBURSEMENTS_CONFIG_YEAR)
               : [];
       } catch {
           return [];
@@ -1040,6 +1053,13 @@ const App: React.FC = () => {
       setYearlyConfigs(prev => upsertSentinelConfig(prev, TASKS_CONFIG_YEAR, newTasks));
   };
 
+  // --- DISBURSEMENT HANDLERS ---
+  const handleUpdateDisbursements = (newDisbursements: DisbursementRecord[]) => {
+      setDisbursements(newDisbursements);
+      safeStorageSet('kb_disbursements', JSON.stringify(newDisbursements));
+      setYearlyConfigs(prev => upsertSentinelConfig(prev, DISBURSEMENTS_CONFIG_YEAR, newDisbursements));
+  };
+
   // --- YEARLY CONFIG HANDLERS ---
   const handleUpdateYearlyConfig = (config: YearlyConfig) => {
       setYearlyConfigs(prev => {
@@ -1199,6 +1219,7 @@ const App: React.FC = () => {
             investments: [...investments],
             settlements: [...settlements],
             tasks: [...tasks],
+            disbursements: [...disbursements],
             yearlyConfigs: [...yearlyConfigs],
             lockedIds: Array.from(lockedIds) 
         };
@@ -1299,6 +1320,7 @@ const App: React.FC = () => {
       const incInvestments = Array.isArray(incomingData.investments) ? incomingData.investments : (incomingData.data?.investments || incomingData.payload?.investments || []);
       const incSettlements = Array.isArray(incomingData.settlements) ? incomingData.settlements : (incomingData.data?.settlements || incomingData.payload?.settlements || []);
       const incTasks = Array.isArray(incomingData.tasks) ? incomingData.tasks : (incomingData.data?.tasks || incomingData.payload?.tasks || []);
+      const incDisbursements = Array.isArray(incomingData.disbursements) ? incomingData.disbursements : (incomingData.data?.disbursements || incomingData.payload?.disbursements || []);
       const incConfigs = Array.isArray(incomingData.yearlyConfigs) ? incomingData.yearlyConfigs : (incomingData.data?.yearlyConfigs || incomingData.payload?.yearlyConfigs || []);
 
       setJobs(prev => sanitizeData(mergeArrays(prev, incJobs)));
@@ -1313,6 +1335,13 @@ const App: React.FC = () => {
           setTasks(prev => {
               const merged = mergeArrays(prev, incTasks);
               safeStorageSet('kb_tasks', JSON.stringify(merged));
+              return merged;
+          });
+      }
+      if (incDisbursements.length > 0) {
+          setDisbursements(prev => {
+              const merged = mergeArrays(prev, incDisbursements);
+              safeStorageSet('kb_disbursements', JSON.stringify(merged));
               return merged;
           });
       }
@@ -1472,10 +1501,16 @@ const App: React.FC = () => {
             TASKS_CONFIG_YEAR,
             data.tasks
         );
+        const serverDisbursements = parseBackupListFromServer<DisbursementRecord>(
+            data.yearlyConfigs,
+            DISBURSEMENTS_CONFIG_YEAR,
+            data.disbursements
+        );
 
         let resolvedInvestments = serverInvestments || [];
         let resolvedSettlements = serverSettlements || [];
         let resolvedTasks: TaskRecord[] | null = serverTasks;
+        let resolvedDisbursements: DisbursementRecord[] | null = serverDisbursements;
         let migratedLocalToBackup = false;
 
         // One-time migration if user had unsynced local records before backup sync was enabled
@@ -1510,6 +1545,11 @@ const App: React.FC = () => {
         if (resolvedTasks !== null) {
             setTasks(resolvedTasks);
             safeStorageSet('kb_tasks', JSON.stringify(resolvedTasks));
+        }
+
+        if (resolvedDisbursements !== null) {
+            setDisbursements(resolvedDisbursements);
+            safeStorageSet('kb_disbursements', JSON.stringify(resolvedDisbursements));
         }
 
         setInvestments(resolvedInvestments);
@@ -1693,9 +1733,11 @@ const App: React.FC = () => {
           data.investments = investments;
           data.settlements = settlements;
           data.tasks = tasks;
+          data.disbursements = disbursements;
           let syncedYearlyConfigs = upsertSentinelConfig(yearlyConfigs, INVESTMENTS_CONFIG_YEAR, investments);
           syncedYearlyConfigs = upsertSentinelConfig(syncedYearlyConfigs, SETTLEMENTS_CONFIG_YEAR, settlements);
           syncedYearlyConfigs = upsertSentinelConfig(syncedYearlyConfigs, TASKS_CONFIG_YEAR, tasks);
+          syncedYearlyConfigs = upsertSentinelConfig(syncedYearlyConfigs, DISBURSEMENTS_CONFIG_YEAR, disbursements);
           data.yearlyConfigs = syncedYearlyConfigs;
           data.paymentRequests = paymentRequests;
       } else if (canSyncPaymentOnly) {
@@ -1763,7 +1805,7 @@ const App: React.FC = () => {
     }, delay); 
 
     return () => clearTimeout(timeoutId);
-  }, [jobs, paymentRequests, customers, lines, lockedIds, customReceipts, deletedCustomReceiptIds, localDeletedIds, salaries, investments, settlements, tasks, yearlyConfigs, systemPopupContent, isServerAvailable, currentUser]);
+  }, [jobs, paymentRequests, customers, lines, lockedIds, customReceipts, deletedCustomReceiptIds, localDeletedIds, salaries, investments, settlements, tasks, disbursements, yearlyConfigs, systemPopupContent, isServerAvailable, currentUser]);
 
   // Guard for role Cus (CSKH): strictly confined to Tra cứu, Debit note, Tool AI (+ Thanh toán for CushcmLH)
   useEffect(() => {
@@ -1787,7 +1829,7 @@ const App: React.FC = () => {
   useEffect(() => { safeStorageSet('kb_nfc_profiles', JSON.stringify(nfcProfiles)); }, [nfcProfiles]);
   useEffect(() => {
     const localOnlyConfigs = yearlyConfigs.filter(
-      (c) => c.year !== INVESTMENTS_CONFIG_YEAR && c.year !== SETTLEMENTS_CONFIG_YEAR
+      (c) => c.year !== INVESTMENTS_CONFIG_YEAR && c.year !== SETTLEMENTS_CONFIG_YEAR && c.year !== TASKS_CONFIG_YEAR && c.year !== DISBURSEMENTS_CONFIG_YEAR
     );
     safeStorageSet('kb_yearly_configs', JSON.stringify(localOnlyConfigs));
   }, [yearlyConfigs]);
@@ -1972,6 +2014,15 @@ const App: React.FC = () => {
                         if (syncedTasks !== null) {
                             setTasks(syncedTasks);
                             safeStorageSet('kb_tasks', JSON.stringify(syncedTasks));
+                        }
+                        const syncedDisbursements = parseBackupListFromServer<DisbursementRecord>(
+                            serverData.yearlyConfigs,
+                            DISBURSEMENTS_CONFIG_YEAR,
+                            serverData.disbursements
+                        );
+                        if (syncedDisbursements !== null) {
+                            setDisbursements(syncedDisbursements);
+                            safeStorageSet('kb_disbursements', JSON.stringify(syncedDisbursements));
                         }
                         if (serverData.yearlyConfigs) {
                             setYearlyConfigs(serverData.yearlyConfigs);
@@ -2381,6 +2432,14 @@ const App: React.FC = () => {
                     onUpdateTasks={handleUpdateTasks}
                     assigneeSuggestions={users.map(u => u.displayName || u.username)}
                     currentUsername={currentUser?.displayName || currentUser?.username || ''}
+                />
+            )}
+
+            {currentPage === 'disbursement' && (
+                <DisbursementPage
+                    disbursements={disbursements}
+                    onUpdateDisbursements={handleUpdateDisbursements}
+                    paymentRequests={paymentRequests}
                 />
             )}
 

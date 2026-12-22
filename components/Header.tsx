@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Bell, Settings, User, LogOut, Menu, MessageSquare, Clock, FileSpreadsheet, Briefcase, Coins, PiggyBank, Receipt, TrendingUp, RefreshCw, Wallet, Info, FileUp, Key, Users, Camera, Upload, X, Check, Shield, CalendarCheck } from 'lucide-react';
+import { Bell, Settings, User, LogOut, Menu, MessageSquare, Clock, FileSpreadsheet, Briefcase, Coins, PiggyBank, Receipt, TrendingUp, RefreshCw, Wallet, Info, FileUp, Key, Users, Camera, Upload, X, Check, Shield, CalendarCheck, Landmark } from 'lucide-react';
 import { UserAccount, HeaderMessage, HeaderNotification, PaymentRequest } from '../types';
 import { MONTHS, YEARS } from '../constants';
 import { getUserAvatar, setUserAvatar, getRoleBadge, PRESET_AVATARS, registerUserHeartbeat, getOnlineUsers, subscribeToOnlineUsers, OnlineUser } from '../utils/userAvatar';
@@ -476,6 +476,12 @@ export const Header: React.FC<HeaderProps> = ({
                       className="w-full text-left px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2 transition-colors"
                     >
                       <CalendarCheck className="w-4 h-4 text-indigo-600" /> Task
+                    </button>
+                    <button 
+                      onClick={() => { onNavigate?.('disbursement'); setActiveDropdown(null); }}
+                      className="w-full text-left px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2 transition-colors"
+                    >
+                      <Landmark className="w-4 h-4 text-rose-600" /> Giải ngân
                     </button>
                   </div>
                 )}

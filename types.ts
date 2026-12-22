@@ -391,6 +391,24 @@ export interface TaskRecord {
 }
 
 // ============================================================
+// DISBURSEMENT RECORD (GIẢI NGÂN / TÀI KHOẢN THẤU CHI)
+// ============================================================
+export type DisbursementStatus = 'pending' | 'returned';
+
+export interface DisbursementRecord {
+  id: string;
+  startDate: string; // YYYY-MM-DD (Ngày bắt đầu)
+  booking: string; // Số Booking
+  amount: number; // Số tiền (VND)
+  interestRate: number; // Lãi suất (%/năm), mặc định 9.0
+  endDate?: string; // YYYY-MM-DD (Ngày kết thúc)
+  monthlyInterest: number; // Lãi hàng tháng (VND)
+  status: DisbursementStatus; // 'pending' = Chưa chuyển | 'returned' = Đã chuyển lại TK Thấu chi
+  note?: string;
+  createdAt?: string;
+}
+
+// ============================================================
 // YEARLY PROFIT CONFIG
 // ============================================================
 export interface YearlyConfig {
