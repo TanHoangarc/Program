@@ -23,6 +23,21 @@ interface DisbursementPageProps {
 
 const ITEMS_PER_PAGE = 10;
 const DEFAULT_INTEREST_RATE = 9.0;
+const INTEREST_PAYMENT_DAY = 25; // Kỳ trả lãi ngân hàng ngày 25 hàng tháng
+
+interface InterestPeriod {
+  from: string; // YYYY-MM-DD
+  to: string; // YYYY-MM-DD (Ngày trả lãi kỳ này)
+  days: number;
+  interest: number;
+}
+
+interface InterestScheduleResult {
+  periods: InterestPeriod[];
+  currentPeriod: InterestPeriod | null;
+  totalDays: number;
+  totalInterest: number;
+}
 
 const STATUS_OPTIONS: { value: DisbursementStatus; label: string }[] = [
   { value: 'pending', label: 'Chưa chuyển' },
@@ -58,16 +73,34 @@ const parseRate = (val: string): number => {
   return Number.isFinite(num) && num >= 0 ? num : 0;
 };
 
-const calculateElapsedDays = (startDate?: string, endDate?: string, todayISO?: string): number => {
-  if (!startDate) return 0;
-  const targetEnd = endDate || todayISO || getTodayISO();
-  const [sy, sm, sd] = String(startDate).split('-').map(Number);
-  const [ey, em, ed] = String(targetEnd).split('-').map(Number);
-  if (!sy || !sm || !sd || !ey || !em || !ed) return 0;
-  const start = new Date(sy, sm - 1, sd);
-  const end = new Date(ey, em - 1, ed);
-  const diffDays = Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
-  return Math.max(0, diffDays);
+const parseISOParts = (iso?: string): [number, number, number] | null => {
+  if (!iso) return null;
+  const [y, m, d] = String(iso).split('-').map(Number);
+  if (!y || !m || !d) return null;
+  return [y, m, d];
+};
+
+const diffDaysUTC = (fromISO: string, toISO: string): number => {
+  const s = parseISOParts(fromISO);
+  const e = parseISOParts(toISO);
+  if (!s || !e) return 0;
+  const ms = Date.UTC(e[0], e[1] - 1, e[2]) - Date.UTC(s[0], s[1] - 1, s[2]);
+  return Math.max(0, Math.round(ms / 86400000));
+};
+
+const getNextPaymentDateISO = (fromISO: string): string => {
+  const parts = parseISOParts(fromISO);
+  if (!parts) return fromISO;
+  let [y, m, d] = parts;
+  if (d >= INTEREST_PAYMENT_DAY) {
+    if (m === 12) {
+      y += 1;
+      m = 1;
+    } else {
+      m += 1;
+    }
+  }
+  return `${y}-${String(m).padStart(2, '0')}-${String(INTEREST_PAYMENT_DAY).padStart(2, '0')}`;
 };
 
 const calculateInterestByDays = (
@@ -82,6 +115,68 @@ const calculateInterestByDays = (
 const calculateDailyInterest = (amount: number, annualRate: number): number => {
   if (!amount || amount <= 0 || !annualRate || annualRate <= 0) return 0;
   return Math.round((amount * (annualRate / 100)) / 365);
+};
+
+// Tính lịch trả lãi hàng tháng theo chuẩn ngân hàng: chốt ngày 25 hàng tháng, cơ sở 365 ngày/năm
+// Công thức từng kỳ: Số tiền × Lãi suất (%/năm) × Số ngày thực tế kỳ / 365
+const buildInterestSchedule = (
+  startDate: string | undefined,
+  endDate: string | undefined,
+  amount: number,
+  annualRate: number,
+  todayISO: string
+): InterestScheduleResult => {
+  if (!parseISOParts(startDate)) {
+    return { periods: [], currentPeriod: null, totalDays: 0, totalInterest: 0 };
+  }
+
+  const start = String(startDate);
+  const cleanEnd = endDate && parseISOParts(endDate) ? String(endDate) : '';
+  const periods: InterestPeriod[] = [];
+
+  if (cleanEnd) {
+    if (cleanEnd <= start) {
+      const zeroPeriod: InterestPeriod = { from: start, to: cleanEnd, days: 0, interest: 0 };
+      return { periods: [zeroPeriod], currentPeriod: zeroPeriod, totalDays: 0, totalInterest: 0 };
+    }
+
+    let cursor = start;
+    let guard = 0;
+    while (cursor < cleanEnd && guard < 240) {
+      guard += 1;
+      const nextDue = getNextPaymentDateISO(cursor);
+      const periodEnd = nextDue < cleanEnd ? nextDue : cleanEnd;
+      const days = diffDaysUTC(cursor, periodEnd);
+      const interest = calculateInterestByDays(amount, annualRate, days);
+      periods.push({ from: cursor, to: periodEnd, days, interest });
+      if (periodEnd <= cursor) break;
+      cursor = periodEnd;
+    }
+
+    const currentPeriod =
+      periods.find((p) => p.to >= todayISO) || periods[periods.length - 1] || null;
+    const totalDays = periods.reduce((sum, p) => sum + p.days, 0);
+    const totalInterest = periods.reduce((sum, p) => sum + p.interest, 0);
+    return { periods, currentPeriod, totalDays, totalInterest };
+  }
+
+  // Không nhập ngày kết thúc: sinh các kỳ theo ngày 25 đến kỳ hiện tại/gần nhất
+  let cursor = start;
+  let guard = 0;
+  while (guard < 240) {
+    guard += 1;
+    const nextDue = getNextPaymentDateISO(cursor);
+    const days = diffDaysUTC(cursor, nextDue);
+    const interest = calculateInterestByDays(amount, annualRate, days);
+    periods.push({ from: cursor, to: nextDue, days, interest });
+    if (nextDue >= todayISO || nextDue <= cursor) break;
+    cursor = nextDue;
+  }
+
+  const currentPeriod = periods[periods.length - 1] || null;
+  const totalDays = periods.reduce((sum, p) => sum + p.days, 0);
+  const totalInterest = periods.reduce((sum, p) => sum + p.interest, 0);
+  return { periods, currentPeriod, totalDays, totalInterest };
 };
 
 const formatRate = (rate: number): string => {
@@ -192,11 +287,11 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
     filteredDisbursements.forEach((item) => {
       const amt = item.amount || 0;
       const rate = Number.isFinite(item.interestRate) ? item.interestRate : DEFAULT_INTEREST_RATE;
-      const days = calculateElapsedDays(item.startDate, item.endDate, todayISO);
-      const interest = calculateInterestByDays(amt, rate, days);
+      const schedule = buildInterestSchedule(item.startDate, item.endDate, amt, rate, todayISO);
+      const nearestInterest = schedule.currentPeriod?.interest || 0;
 
       totalAmount += amt;
-      totalInterest += interest;
+      totalInterest += nearestInterest;
 
       if (item.status === 'returned') {
         returnedAmount += amt;
@@ -204,7 +299,7 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
       } else {
         pendingAmount += amt;
         pendingCount += 1;
-        pendingInterest += interest;
+        pendingInterest += nearestInterest;
       }
     });
 
@@ -219,16 +314,12 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
     };
   }, [filteredDisbursements, todayISO]);
 
-  // Live modal preview (tính theo ngày từ ngày bắt đầu đến ngày kết thúc hoặc ngày hiện tại)
+  // Live modal preview (chốt lãi ngày 25 hàng tháng theo chuẩn ngân hàng: Số tiền × Lãi suất × Số ngày / 365)
   const numericAmount = parseInputAmount(amountInput);
   const numericRate = parseRate(interestRateInput);
-  const previewDays = useMemo(
-    () => calculateElapsedDays(startDate, endDate, todayISO),
-    [startDate, endDate, todayISO]
-  );
-  const previewAccruedInterest = useMemo(
-    () => calculateInterestByDays(numericAmount, numericRate, previewDays),
-    [numericAmount, numericRate, previewDays]
+  const previewSchedule = useMemo(
+    () => buildInterestSchedule(startDate, endDate, numericAmount, numericRate, todayISO),
+    [startDate, endDate, numericAmount, numericRate, todayISO]
   );
   const previewDailyInterest = useMemo(
     () => calculateDailyInterest(numericAmount, numericRate),
@@ -313,8 +404,8 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
       return;
     }
 
-    const elapsedDays = calculateElapsedDays(startDate, endDate, todayISO);
-    const monthlyInterest = calculateInterestByDays(parsedAmount, parsedRate, elapsedDays);
+    const schedule = buildInterestSchedule(startDate, endDate, parsedAmount, parsedRate, todayISO);
+    const monthlyInterest = schedule.currentPeriod?.interest || 0;
 
     if (editingId) {
       const updated = disbursements.map((item) =>
@@ -392,7 +483,7 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
               Quản Lý Giải Ngân
             </h1>
             <p className="text-sm text-slate-500 mt-0.5">
-              Theo dõi danh sách các khoản tiền thanh toán từ tài khoản Thấu chi · Lãi suất chuẩn 9.0%/năm
+              Theo dõi danh sách các khoản tiền thanh toán từ tài khoản Thấu chi · Lãi suất chuẩn 9.0%/năm (kỳ trả lãi ngày 25 hàng tháng, cơ sở 365 ngày)
             </p>
           </div>
           <button
@@ -448,7 +539,7 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
 
           <div className="p-4">
             <div className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-              Lãi hàng tháng dự kiến (chưa chuyển)
+              Lãi kỳ gần nhất (chưa chuyển)
             </div>
             <div className="mt-1.5 text-xl sm:text-2xl font-bold text-rose-700 font-mono tabular-nums">
               {formatCurrency(summary.pendingInterest)}
@@ -575,8 +666,15 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
                     const rate = Number.isFinite(item.interestRate)
                       ? item.interestRate
                       : DEFAULT_INTEREST_RATE;
-                    const elapsedDays = calculateElapsedDays(item.startDate, item.endDate, todayISO);
-                    const interestByDays = calculateInterestByDays(item.amount, rate, elapsedDays);
+                    const schedule = buildInterestSchedule(
+                      item.startDate,
+                      item.endDate,
+                      item.amount,
+                      rate,
+                      todayISO
+                    );
+                    const currentPeriod = schedule.currentPeriod;
+                    const nearestInterest = currentPeriod?.interest || 0;
 
                     return (
                       <tr
@@ -623,7 +721,7 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
                               {formatDateVN(item.endDate)}
                             </span>
                           ) : (
-                            <span className="text-xs text-slate-400">Đang tính đến hôm nay</span>
+                            <span className="text-xs text-slate-400">—</span>
                           )}
                         </td>
 
@@ -633,11 +731,13 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
                               isReturned ? 'text-slate-600' : 'text-rose-700'
                             }`}
                           >
-                            {formatCurrency(interestByDays)} đ
+                            {formatCurrency(nearestInterest)} đ
                           </div>
-                          <div className="text-[11px] text-slate-400 font-mono tabular-nums">
-                            {elapsedDays} ngày{item.endDate ? '' : ' · đến hôm nay'}
-                          </div>
+                          {currentPeriod && (
+                            <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                              {currentPeriod.days} ngày · trả {formatDateVN(currentPeriod.to)}
+                            </div>
+                          )}
                         </td>
 
                         <td className="py-3 px-4 whitespace-nowrap">
@@ -717,7 +817,7 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
                         {formatCurrency(summary.pendingInterest)} đ
                       </div>
                       <div className="text-[11px] text-slate-500 font-normal">
-                        Lãi dự kiến (chưa chuyển)
+                        Lãi kỳ gần nhất (chưa chuyển)
                       </div>
                     </td>
                     <td colSpan={2} className="py-3.5 px-4 text-right text-xs text-slate-500 whitespace-nowrap">
@@ -813,7 +913,7 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
                   {editingId ? 'Chỉnh sửa khoản giải ngân' : 'Thêm khoản giải ngân mới'}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Lãi tự động tính theo số ngày từ ngày bắt đầu đến ngày kết thúc (hoặc hôm nay)
+                  Kỳ trả lãi định kỳ ngày 25 hàng tháng · Công thức: Dư nợ × Lãi suất × Số ngày / 365
                 </p>
               </div>
               <button
@@ -852,11 +952,6 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
                     onChange={(e) => setEndDate(e.target.value)}
                     className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 font-mono"
                   />
-                  {!endDate && (
-                    <p className="text-[11px] text-slate-400 mt-1">
-                      Để trống sẽ tự tính đến hôm nay
-                    </p>
-                  )}
                 </div>
               </div>
 
@@ -925,23 +1020,56 @@ export const DisbursementPage: React.FC<DisbursementPageProps> = ({
               </div>
 
               {/* Live Interest Calculation Preview */}
-              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-4">
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    Lãi dự kiến ({previewDays} ngày{endDate ? ` · đến ${formatDateVN(endDate)}` : ' · đến hôm nay'})
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      Lãi phải trả kỳ gần nhất
+                      {previewSchedule.currentPeriod
+                        ? ` (${previewSchedule.currentPeriod.days} ngày · ${formatDateVN(previewSchedule.currentPeriod.to)})`
+                        : ''}
+                    </div>
+                    <div className="text-base font-bold font-mono text-rose-700 tabular-nums mt-0.5">
+                      {formatCurrency(previewSchedule.currentPeriod?.interest || 0)} đ
+                    </div>
                   </div>
-                  <div className="text-base font-bold font-mono text-rose-700 tabular-nums mt-0.5">
-                    {formatCurrency(previewAccruedInterest)} đ
+                  <div className="text-right border-l border-slate-200 pl-4 shrink-0">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      Lãi / ngày
+                    </div>
+                    <div className="text-sm font-bold font-mono text-slate-800 tabular-nums mt-0.5">
+                      {formatCurrency(previewDailyInterest)} đ
+                    </div>
                   </div>
                 </div>
-                <div className="text-right border-l border-slate-200 pl-4 shrink-0">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    Lãi / ngày
+
+                {endDate && previewSchedule.periods.length > 1 && (
+                  <div className="pt-2 border-t border-slate-200/80">
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 mb-1.5">
+                      <span className="font-semibold uppercase tracking-wider">
+                        Lịch trả lãi ({previewSchedule.periods.length} kỳ · {previewSchedule.totalDays} ngày)
+                      </span>
+                      <span className="font-mono font-semibold text-slate-700 tabular-nums">
+                        Tổng: {formatCurrency(previewSchedule.totalInterest)} đ
+                      </span>
+                    </div>
+                    <div className="max-h-28 overflow-y-auto space-y-1 pr-1">
+                      {previewSchedule.periods.map((p, idx) => (
+                        <div
+                          key={`${p.from}-${p.to}-${idx}`}
+                          className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600"
+                        >
+                          <span>
+                            Kỳ {idx + 1}: {formatDateVN(p.from)} → {formatDateVN(p.to)} ({p.days} ngày)
+                          </span>
+                          <span className="font-semibold text-slate-800">
+                            {formatCurrency(p.interest)} đ
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="text-sm font-bold font-mono text-slate-800 tabular-nums mt-0.5">
-                    {formatCurrency(previewDailyInterest)} đ
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* Row 4: Trạng thái & Ghi chú */}
