@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.6.2';
+export const AMIS_EXTENSION_VERSION = '1.6.3';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 
@@ -304,6 +304,40 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           }
         });
         sendResponse((results && results[0] && results[0].result) || { ok: false });
+      } catch (err) {
+        sendResponse({ ok: false, error: err && err.message ? err.message : String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'KML_CLICK_MAIN_WORLD') {
+    (async () => {
+      try {
+        const tabId = _sender && _sender.tab ? _sender.tab.id : null;
+        if (!tabId || !message.clickId) {
+          sendResponse({ ok: false });
+          return;
+        }
+        const results = await chrome.scripting.executeScript({
+          target: { tabId, allFrames: true },
+          world: 'MAIN',
+          args: [message.clickId, Boolean(message.dbl)],
+          func: (clickId, dbl) => {
+            const el = document.querySelector('[data-kb-kml-click="' + clickId + '"]');
+            if (!el) return false;
+            el.removeAttribute('data-kb-kml-click');
+            el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+            el.click();
+            if (dbl) {
+              el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+            }
+            return true;
+          }
+        });
+        const ok = Boolean((results || []).some((r) => r && r.result));
+        sendResponse({ ok });
       } catch (err) {
         sendResponse({ ok: false, error: err && err.message ? err.message : String(err) });
       }
@@ -2135,9 +2169,40 @@ const KML_LOADER_JS = `(() => {
     try {
       el.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
     } catch {}
+
+    const anchor = el.closest ? el.closest('a[href]') : null;
+    const rawHref = anchor ? String(anchor.getAttribute('href') || '').trim() : '';
+    const isJsUrl = /^javascript:/i.test(rawHref);
+    const isDummyJsUrl = /^javascript:\\s*(?:void\\s*\\(\\s*0\\s*\\)|;)?\\s*;?\\s*$/i.test(rawHref);
+
+    // Real javascript:fn() URL must be clicked in MAIN world so Chrome MV3 extension CSP doesn't block it
+    if (isJsUrl && !isDummyJsUrl) {
+      const clickId = 'c_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+      el.setAttribute('data-kb-kml-click', clickId);
+      try {
+        chrome.runtime.sendMessage({ type: 'KML_CLICK_MAIN_WORLD', clickId, dbl });
+      } catch {}
+      return;
+    }
+
     el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
     el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-    el.click();
+
+    // For EasyUI dummy <a href="javascript:void(0)"> links, preventDefault stops MV3 CSP error while still running all jQuery/onclick handlers
+    if (anchor && isDummyJsUrl) {
+      const preventDummyNav = (ev) => {
+        ev.preventDefault();
+      };
+      anchor.addEventListener('click', preventDummyNav, { once: true });
+      try {
+        el.click();
+      } finally {
+        anchor.removeEventListener('click', preventDummyNav);
+      }
+    } else {
+      el.click();
+    }
+
     if (dbl) {
       el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
     }
