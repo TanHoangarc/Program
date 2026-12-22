@@ -1,9 +1,10 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Copy, Edit2, Check, X, Trash2, FileText, ChevronDown, Eye, ExternalLink } from 'lucide-react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { Copy, Edit2, Check, X, Trash2, FileText, ChevronDown, Eye, ExternalLink, Send, Puzzle } from 'lucide-react';
 import { JobData, Customer } from '../types';
 import { MONTHS, YEARS } from '../constants';
 import { useNotification } from '../contexts/NotificationContext';
 import { DebitNotePreviewModal } from '../components/DebitNotePreviewModal';
+import { AmisAutoFillModal } from '../components/AmisAutoFillModal';
 import { lookupCompanyTaxInfo } from '../utils';
 
 interface AutoDebitNoteProps {
@@ -36,6 +37,34 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
 
   // Modal Preview A4 state
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+
+  // MISA AMIS Auto-Fill Extension state
+  const [isAmisModalOpen, setIsAmisModalOpen] = useState(false);
+  const [amisModalTab, setAmisModalTab] = useState<'fill' | 'setup'>('fill');
+  const [amisExtensionVersion, setAmisExtensionVersion] = useState<string | null>(null);
+
+  const checkAmisExtension = useCallback(() => {
+    const attrVer = document.documentElement.getAttribute('data-kimberry-amis-ext');
+    if (attrVer) {
+      setAmisExtensionVersion(attrVer);
+    }
+    window.postMessage({ type: 'KIMBERRY_AMIS_PING' }, '*');
+  }, []);
+
+  useEffect(() => {
+    const handlePong = (event: MessageEvent) => {
+      if (event.source === window && event.data && event.data.type === 'KIMBERRY_AMIS_PONG') {
+        setAmisExtensionVersion(event.data.version || '1.0.0');
+      }
+    };
+    window.addEventListener('message', handlePong);
+    checkAmisExtension();
+    const timer = window.setTimeout(checkAmisExtension, 800);
+    return () => {
+      window.removeEventListener('message', handlePong);
+      window.clearTimeout(timer);
+    };
+  }, [checkAmisExtension]);
 
   // Checkbox states for Fee table
   const [ppCic, setPpCic] = useState(false);
@@ -192,6 +221,20 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
       return job;
     return jobCode;
   }, [job, matchedJob, jobCode]);
+
+  const amisBillCode = useMemo(() => {
+    return (matchedJob?.jobCode || job || '').trim();
+  }, [matchedJob, job]);
+
+  const amisProjectCode = useMemo(() => {
+    if (!amisBillCode) return '';
+    if (/^K\d{4}/i.test(amisBillCode)) return amisBillCode;
+    const yr = matchedJob?.year || selectedYear || new Date().getFullYear();
+    const mo = matchedJob?.month || selectedMonth || String(new Date().getMonth() + 1);
+    const yy = String(yr).slice(-2);
+    const mm = String(mo).padStart(2, '0');
+    return `K${yy}${mm}${amisBillCode}`;
+  }, [amisBillCode, matchedJob, selectedYear, selectedMonth]);
 
   const rows = useMemo(() => {
     if (!job || (!cont20 && !cont40) || !transit) return [];
@@ -444,6 +487,29 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
             <FileText className="w-6 h-6 text-teal-600" />
             Debit Note Lập Bảng Tự Động
           </h1>
+          <button
+            type="button"
+            onClick={() => {
+              setAmisModalTab('setup');
+              setIsAmisModalOpen(true);
+            }}
+            className={`self-start sm:self-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold border shadow-sm transition-colors cursor-pointer ${
+              amisExtensionVersion
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300 hover:text-emerald-700'
+            }`}
+            title="Cài đặt hoặc kiểm tra tiện ích Chrome tự động điền MISA AMIS"
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                amisExtensionVersion ? 'bg-emerald-500' : 'bg-amber-400'
+              }`}
+            />
+            <Puzzle className="w-4 h-4" />
+            {amisExtensionVersion
+              ? `Extension AMIS (v${amisExtensionVersion})`
+              : 'Cài Extension nhập AMIS'}
+          </button>
         </div>
         
         <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-200 space-y-4">
@@ -863,6 +929,20 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
                             <Eye className="w-4 h-4" />
                             Hoá đơn Nháp
                         </button>
+
+                        {/* NÚT TỰ ĐỘNG NHẬP AMIS */}
+                        <button
+                            type="button"
+                            onClick={() => {
+                              setAmisModalTab('fill');
+                              setIsAmisModalOpen(true);
+                            }}
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm px-4 py-2 rounded-lg flex items-center gap-2 shadow-sm transition-colors cursor-pointer"
+                            title="Gửi dữ liệu Debit Note sang tab MISA AMIS Bán hàng qua Chrome Extension"
+                        >
+                            <Send className="w-4 h-4" />
+                            Tự động nhập AMIS
+                        </button>
                     </div>
                     <div className="text-red-600 font-bold text-lg bg-red-50 px-4 py-2 rounded-lg border border-red-100 inline-block">
                         Tổng cộng: {currentTotal.toLocaleString('vi-VN')}
@@ -1024,6 +1104,25 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
             vessel={vessel}
             pol={pol}
             pod={pod}
+        />
+
+        {/* Modal Tự động nhập MISA AMIS qua Chrome Extension */}
+        <AmisAutoFillModal
+            isOpen={isAmisModalOpen}
+            initialTab={amisModalTab}
+            onClose={() => setIsAmisModalOpen(false)}
+            extensionVersion={amisExtensionVersion}
+            onRecheckExtension={checkAmisExtension}
+            customers={customers}
+            defaultCustomerCode={matchedCustomer?.code || ''}
+            defaultCustomerName={taxName || matchedCustomer?.name || matchedJob?.customerName || ''}
+            defaultBillCode={amisBillCode}
+            defaultProjectCode={amisProjectCode}
+            vessel={vessel}
+            pol={pol}
+            pod={pod}
+            rows={rows}
+            expectedTotal={currentTotal}
         />
     </div>
   );
