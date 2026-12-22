@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.4.0';
+export const AMIS_EXTENSION_VERSION = '1.4.1';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 
 export interface AmisVoucherLinePayload {
@@ -1571,8 +1571,8 @@ const AMIS_FILLER_JS = `(() => {
         }
         if (stopRequested) return;
 
-        // 7e. Công trình (tự bấm + Thêm mới (F9) nếu chưa có trong AMIS)
-        if (item.projectCode && colMap.projectCode !== undefined) {
+        // 7e. Công trình: chỉ nhập (và tự bấm + Thêm mới (F9) nếu chưa có) ở dòng phí đầu tiên; các dòng tiếp theo không cần nhập lại
+        if (i === 0 && item.projectCode && colMap.projectCode !== undefined) {
           const projName = item.projectName || payload.projectName || payload.billCode || item.projectCode;
           await selectOrCreateProject(row, colMap.projectCode, colMap.ths?.projectCode, item.projectCode, projName, totalText);
         }
