@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.1.0';
+export const AMIS_EXTENSION_VERSION = '1.2.0';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 
 export interface AmisVoucherLinePayload {
@@ -364,27 +364,144 @@ const AMIS_FILLER_JS = `(() => {
     el.dispatchEvent(new KeyboardEvent('keyup', opts));
   }
 
-  function clickElement(el) {
+  function clickElement(el, useFullMouse = false) {
     if (!el) return;
     el.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
-    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    if (useFullMouse) {
+      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    }
     el.click();
   }
 
+  function insertTextIntoElement(inputEl, text) {
+    const strVal = text === null || text === undefined ? '' : String(text);
+    inputEl.focus();
+    try {
+      inputEl.select();
+    } catch {}
+    if (typeof inputEl.setSelectionRange === 'function') {
+      try {
+        inputEl.setSelectionRange(0, (inputEl.value || '').length);
+      } catch {}
+    }
+    try {
+      document.execCommand('delete', false);
+    } catch {}
+    let inserted = false;
+    try {
+      inserted = document.execCommand('insertText', false, strVal);
+    } catch {}
+    if (!inserted || String(inputEl.value || '') !== strVal) {
+      setNativeValue(inputEl, strVal);
+    }
+  }
+
+  // Commit text WITHOUT pressing Enter (Enter in MISA grid auto-spawns/duplicates rows!)
   async function typeAndCommitText(inputEl, text) {
     if (!inputEl) return false;
     inputEl.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
     clickElement(inputEl);
-    inputEl.focus();
-    await sleep(80);
-    setNativeValue(inputEl, '');
-    await sleep(40);
-    setNativeValue(inputEl, text);
-    await sleep(100);
-    pressKey(inputEl, 'Enter', 'Enter', 13);
+    await sleep(70);
+    insertTextIntoElement(inputEl, text);
+    await sleep(90);
+    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
     inputEl.dispatchEvent(new Event('blur', { bubbles: true }));
-    await sleep(100);
+    await sleep(90);
+    return true;
+  }
+
+  // Fill MISA numeric inputs (Số lượng, Đơn giá) cleanly via execCommand('insertText') + fallbacks
+  async function fillNumericCell(inputEl, numericValue) {
+    if (!inputEl) return false;
+    const num = Number(numericValue);
+    if (isNaN(num)) return false;
+    const strVal = Number.isInteger(num) ? String(num) : String(num).replace('.', ',');
+    const digitsOnly = strVal.replace(/[^0-9]/g, '');
+
+    const parseMisaNumber = (v) => {
+      const s = String(v || '').trim();
+      if (!s) return NaN;
+      const normalized = s.replace(/\\./g, '').replace(',', '.').replace(/[^0-9.-]/g, '');
+      return Number(normalized);
+    };
+
+    const matchesTarget = () => {
+      const curNum = parseMisaNumber(inputEl.value);
+      if (Number.isFinite(curNum) && Math.abs(curNum - num) < 0.001) return true;
+      const curDigits = String(inputEl.value || '').replace(/[^0-9]/g, '');
+      return Boolean(digitsOnly && curDigits.startsWith(digitsOnly));
+    };
+
+    if (num !== 0 && matchesTarget()) {
+      return true;
+    }
+
+    inputEl.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
+    clickElement(inputEl);
+    inputEl.focus();
+    await sleep(110);
+
+    const selectAllInInput = () => {
+      try {
+        inputEl.select();
+      } catch {}
+      if (typeof inputEl.setSelectionRange === 'function') {
+        try {
+          inputEl.setSelectionRange(0, (inputEl.value || '').length);
+        } catch {}
+      }
+    };
+
+    selectAllInInput();
+    try {
+      document.execCommand('delete', false);
+    } catch {}
+    await sleep(40);
+    try {
+      document.execCommand('insertText', false, strVal);
+    } catch {}
+    await sleep(70);
+
+    // Fallback 1: type character-by-character for strict Vue/AutoNumeric numeric masks
+    if (!matchesTarget()) {
+      selectAllInInput();
+      pressKey(inputEl, 'Backspace', 'Backspace', 8);
+      setNativeValue(inputEl, '');
+      inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }));
+      await sleep(30);
+      for (const ch of strVal) {
+        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true }));
+        let inserted = false;
+        try {
+          inserted = document.execCommand('insertText', false, ch);
+        } catch {}
+        if (!inserted) {
+          setNativeValue(inputEl, (inputEl.value || '') + ch);
+          inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch }));
+        }
+        inputEl.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
+      }
+      await sleep(70);
+    }
+
+    // Fallback 2: direct native setter + InputEvent
+    if (!matchesTarget()) {
+      setNativeValue(inputEl, strVal);
+      inputEl.dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          cancelable: true,
+          inputType: 'insertText',
+          data: strVal
+        })
+      );
+      await sleep(60);
+    }
+
+    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+    inputEl.dispatchEvent(new Event('blur', { bubbles: true }));
+    await sleep(120);
     return true;
   }
 
@@ -406,7 +523,6 @@ const AMIS_FILLER_JS = `(() => {
       const nodes = document.querySelectorAll(sel);
       for (const node of nodes) {
         if (isVisible(node)) {
-          // Ignore table header rows
           if (node.tagName === 'TR' && node.querySelector('th')) continue;
           const txt = normalizeText(node.innerText || node.textContent);
           if (
@@ -426,7 +542,9 @@ const AMIS_FILLER_JS = `(() => {
   }
 
   function hasNoDataInDropdown() {
-    const nodes = document.querySelectorAll('.combo-dropdown-panel, .ms-combo-dropdown, .dropdown-body-container, [role="listbox"], .no-data, .empty-data');
+    const nodes = document.querySelectorAll(
+      '.combo-dropdown-panel, .ms-combo-dropdown, .dropdown-body-container, [role="listbox"], .no-data, .empty-data, [class*="dropdown"]'
+    );
     for (const node of nodes) {
       if (!isVisible(node)) continue;
       const txt = normalizeText(node.innerText || node.textContent);
@@ -437,47 +555,68 @@ const AMIS_FILLER_JS = `(() => {
     return false;
   }
 
-  function findAddNewF9Button() {
-    const containers = Array.from(
-      document.querySelectorAll('.combo-dropdown-panel, .ms-combo-dropdown, .dropdown-footer, .ms-combo-footer, [class*="dropdown"]')
-    ).filter(isVisible);
-
-    const searchIn = (root) => {
-      const nodes = Array.from(root.querySelectorAll('button, [role="button"], a, div, span')).filter(isVisible);
-      // Prefer innermost leaf/button matching "thêm mới (f9)"
-      const matches = nodes.filter((el) => {
-        if (el.children.length > 3) return false;
-        const txt = normalizeText(el.innerText || el.textContent);
-        return txt.includes('thêm mới (f9)') || txt === '+ thêm mới (f9)' || txt === 'thêm mới';
-      });
-      if (matches.length > 0) {
-        matches.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
-        return matches[0];
+  function clickDropdownArrowForInput(inputEl) {
+    if (!inputEl) return false;
+    let cur = inputEl.parentElement;
+    for (let depth = 0; depth < 3 && cur; depth++) {
+      const arrow = cur.querySelector(
+        '.btn-dropdown, .combo-actions, .icon-combo, .mi-arrow-dropdown, .arrow-dropdown, .select-arrow, [class*="arrow-dropdown"], [class*="combo-action"], [class*="btn-dropdown"]'
+      );
+      if (arrow && isVisible(arrow)) {
+        clickElement(arrow, true);
+        return true;
       }
-      return null;
-    };
-
-    for (const c of containers) {
-      const found = searchIn(c);
-      if (found) return found;
+      // Fallback: clickable button/icon sibling immediately to the right of the input
+      const inputRect = inputEl.getBoundingClientRect();
+      const rightSibling = Array.from(cur.querySelectorAll('button, div, span')).find((el) => {
+        if (el === inputEl || el.contains(inputEl) || !isVisible(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r.left >= inputRect.right - 4 && r.left <= inputRect.right + 36 && r.width <= 42 && r.height <= 42;
+      });
+      if (rightSibling) {
+        clickElement(rightSibling, true);
+        return true;
+      }
+      cur = cur.parentElement;
     }
-    return searchIn(document);
+    return false;
+  }
+
+  function findAddNewF9Button() {
+    const allNodes = Array.from(document.querySelectorAll('button, [role="button"], a, div, span')).filter(isVisible);
+    const matches = allNodes.filter((el) => {
+      if (el.children.length > 4) return false;
+      const txt = normalizeText(el.innerText || el.textContent);
+      return txt.includes('thêm mới (f9)') || txt.includes('thêm mới(f9)');
+    });
+    if (matches.length > 0) {
+      // Pick the most compact clickable container (not a huge wrapper)
+      matches.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+      return matches[0];
+    }
+    return null;
   }
 
   function findProjectCreateModal() {
-    const markerNodes = Array.from(document.querySelectorAll('label, span, div')).filter((el) => {
-      if (!isVisible(el) || el.children.length > 2) return false;
+    // Look for any visible modal/popup that contains unique Project form markers
+    const markers = Array.from(document.querySelectorAll('label, span, div')).filter((el) => {
+      if (!isVisible(el) || el.children.length > 3) return false;
       const t = normalizeText(el.textContent);
-      return t === 'hạng mục công trình';
+      return t === 'hạng mục công trình' || t === 'chủ đầu tư' || t === 'dự toán';
     });
-    for (const marker of markerNodes) {
+    for (const marker of markers) {
       let cur = marker.parentElement;
-      for (let depth = 0; depth < 12 && cur && cur !== document.body; depth++) {
-        const saveBtn = findButtonByText(['cất'], cur);
-        const inputs = Array.from(cur.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"])'))
-          .filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
-        if (saveBtn && inputs.length >= 2) {
-          return cur;
+      for (let depth = 0; depth < 14 && cur && cur !== document.body; depth++) {
+        const txt = normalizeText(cur.innerText || '');
+        const hasSave = Boolean(findButtonByText(['cất'], cur));
+        const hasSaveAndAdd = Boolean(findButtonByText(['cất và thêm'], cur));
+        if ((hasSave || hasSaveAndAdd) && (txt.includes('hạng mục công trình') || txt.includes('dự toán'))) {
+          const inputs = Array.from(
+            cur.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"])')
+          ).filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
+          if (inputs.length >= 2) {
+            return cur;
+          }
         }
         cur = cur.parentElement;
       }
@@ -486,35 +625,31 @@ const AMIS_FILLER_JS = `(() => {
   }
 
   async function selectFromCombobox(inputEl, searchValue, waitMs = 600) {
-    if (!inputEl || !searchValue) return false;
+    if (!inputEl || searchValue === undefined || searchValue === null || searchValue === '') return false;
     const targetNorm = normalizeText(searchValue);
     inputEl.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
     clickElement(inputEl);
     inputEl.focus();
-    await sleep(120);
-    setNativeValue(inputEl, '');
-    await sleep(60);
-    setNativeValue(inputEl, String(searchValue));
+    await sleep(100);
+    insertTextIntoElement(inputEl, String(searchValue));
     inputEl.dispatchEvent(new KeyboardEvent('keyup', { key: 'a', bubbles: true }));
     await sleep(waitMs);
 
-    // Wait briefly for dropdown items to render
     let items = [];
     for (let i = 0; i < 6; i++) {
       items = findOpenDropdownItems();
       if (items.length > 0) break;
       if (hasNoDataInDropdown()) break;
+      if (i === 1) clickDropdownArrowForInput(inputEl);
       await sleep(180);
     }
 
     if (items.length > 0) {
-      // 1) Exact first-cell or exact text match
       let best = items.find((item) => {
         const firstCell = item.querySelector('td');
         if (firstCell && normalizeText(firstCell.textContent) === targetNorm) return true;
         return normalizeText(item.innerText || item.textContent) === targetNorm;
       });
-      // 2) Starts-with match
       if (!best) {
         best = items.find((item) => {
           const firstCell = item.querySelector('td');
@@ -522,20 +657,18 @@ const AMIS_FILLER_JS = `(() => {
           return txt.startsWith(targetNorm) || txt.includes(targetNorm);
         });
       }
-      // 3) Fallback to first visible suggestion
       if (!best) best = items[0];
 
-      clickElement(best);
-      await sleep(220);
+      clickElement(best, true);
+      await sleep(240);
       return true;
     }
 
-    // Fallback: Enter + Tab lets MISA auto-pick top suggestion
-    pressKey(inputEl, 'Enter', 'Enter', 13);
-    await sleep(140);
-    pressKey(inputEl, 'Tab', 'Tab', 9);
-    await sleep(160);
-    return true;
+    // Do NOT press Enter/Tab in grid cells; just blur to avoid spawning duplicate rows
+    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+    inputEl.dispatchEvent(new Event('blur', { bubbles: true }));
+    await sleep(150);
+    return false;
   }
 
   async function selectOrCreateProject(row, colIndex, projectCode, projectName, totalText) {
@@ -547,22 +680,24 @@ const AMIS_FILLER_JS = `(() => {
     inputEl.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'center' });
     clickElement(inputEl);
     inputEl.focus();
-    await sleep(120);
-    setNativeValue(inputEl, '');
-    await sleep(60);
-    setNativeValue(inputEl, String(projectCode));
+    await sleep(100);
+    insertTextIntoElement(inputEl, String(projectCode));
     inputEl.dispatchEvent(new KeyboardEvent('keyup', { key: 'a', bubbles: true }));
     await sleep(650);
 
     let items = [];
-    for (let i = 0; i < 7; i++) {
+    let noData = false;
+    for (let i = 0; i < 8; i++) {
       items = findOpenDropdownItems();
       if (items.length > 0) break;
-      if (hasNoDataInDropdown() && i >= 2) break;
-      await sleep(200);
+      noData = hasNoDataInDropdown() || Boolean(findAddNewF9Button());
+      if (noData && i >= 1) break;
+      if (i === 1) {
+        clickDropdownArrowForInput(inputEl);
+      }
+      await sleep(220);
     }
 
-    // Check if an actual matching project exists in the dropdown
     const matched = items.find((item) => {
       const firstCell = item.querySelector('td');
       const txt = normalizeText(firstCell ? firstCell.textContent : item.innerText);
@@ -570,45 +705,60 @@ const AMIS_FILLER_JS = `(() => {
     });
 
     if (matched) {
-      clickElement(matched);
-      await sleep(220);
+      clickElement(matched, true);
+      await sleep(240);
       return true;
     }
 
-    // Project NOT found -> Click "+ Thêm mới (F9)"
+    // Project NOT found -> Open "+ Thêm mới (F9)"
     updateHud('Chưa có Công trình ' + projectCode + ' → Đang bấm + Thêm mới (F9)...', undefined, totalText, true);
 
-    const addNewBtn = findAddNewF9Button();
+    let addNewBtn = findAddNewF9Button();
+    if (!addNewBtn) {
+      clickDropdownArrowForInput(inputEl);
+      await sleep(450);
+      addNewBtn = findAddNewF9Button();
+    }
+
     if (addNewBtn) {
-      clickElement(addNewBtn);
+      clickElement(addNewBtn, true);
+      // Also click closest parent button/item in case click listener is on parent
+      if (addNewBtn.parentElement && addNewBtn.parentElement !== document.body) {
+        await sleep(80);
+        if (!findProjectCreateModal()) {
+          clickElement(addNewBtn.parentElement, true);
+        }
+      }
     } else {
+      inputEl.focus();
       pressKey(inputEl, 'F9', 'F9', 120);
     }
 
     let modal = null;
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 16; i++) {
       if (stopRequested) return false;
       await sleep(300);
       modal = findProjectCreateModal();
       if (modal) break;
       if (i === 2) {
+        inputEl.focus();
         pressKey(inputEl, 'F9', 'F9', 120);
       }
     }
 
     if (!modal) {
-      // Fallback: commit typed text
-      pressKey(inputEl, 'Enter', 'Enter', 13);
-      await sleep(160);
+      inputEl.dispatchEvent(new Event('blur', { bubbles: true }));
+      await sleep(150);
       return false;
     }
 
     const cleanName = (projectName || projectCode).trim();
     updateHud('Đang tạo Công trình mới: Mã = ' + projectCode + ', Tên = ' + cleanName + '...', undefined, totalText, true);
-    await sleep(250);
+    await sleep(350);
 
-    const modalInputs = Array.from(modal.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"])'))
-      .filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
+    const modalInputs = Array.from(
+      modal.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"])')
+    ).filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
 
     const codeField = findInputByLabel('Mã', modal) || modalInputs[0];
     const nameField = findInputByLabel('Tên', modal) || modalInputs[1];
@@ -620,19 +770,19 @@ const AMIS_FILLER_JS = `(() => {
       await typeAndCommitText(nameField, cleanName);
     }
 
-    await sleep(300);
+    await sleep(320);
     const saveBtn = findButtonByText(['cất'], modal);
     if (saveBtn) {
-      clickElement(saveBtn);
+      clickElement(saveBtn, true);
     }
 
     // Wait for modal to close after saving
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 22; i++) {
       if (stopRequested) return false;
       await sleep(300);
       if (!findProjectCreateModal()) break;
     }
-    await sleep(500);
+    await sleep(550);
 
     // Ensure the project is selected in the row cell
     const cell = row.querySelectorAll('td')[colIndex];
@@ -683,11 +833,11 @@ const AMIS_FILLER_JS = `(() => {
 
     if (!labelEl) return null;
 
-    // 1) Look inside ancestor container (up to 3 levels)
     let parent = labelEl.parentElement;
     for (let depth = 0; depth < 3 && parent && parent !== root.parentElement; depth++) {
-      const inputs = Array.from(parent.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), textarea'))
-        .filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
+      const inputs = Array.from(
+        parent.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), textarea')
+      ).filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
       if (inputs.length === 1) return inputs[0];
       if (inputs.length > 1) {
         const lRect = labelEl.getBoundingClientRect();
@@ -703,10 +853,10 @@ const AMIS_FILLER_JS = `(() => {
       parent = parent.parentElement;
     }
 
-    // 2) Geometric fallback: nearest visible input right below the label
     const lRect = labelEl.getBoundingClientRect();
-    const allInputs = Array.from(root.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), textarea'))
-      .filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
+    const allInputs = Array.from(
+      root.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), textarea')
+    ).filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
 
     let best = null;
     let bestScore = Infinity;
@@ -723,6 +873,31 @@ const AMIS_FILLER_JS = `(() => {
       }
     }
     return best;
+  }
+
+  function deleteRowByTrashIcon(row) {
+    if (!row) return false;
+    const tds = Array.from(row.querySelectorAll('td'));
+    const lastTd = tds[tds.length - 1];
+    if (!lastTd) return false;
+    const trash =
+      lastTd.querySelector('button, [role="button"], .mi-delete, [class*="delete"], [class*="trash"], svg, i, div') ||
+      lastTd;
+    if (trash) {
+      clickElement(trash, true);
+      return true;
+    }
+    return false;
+  }
+
+  function isBlankFeeRow(row, colMap) {
+    if (!row) return false;
+    const tds = row.querySelectorAll('td');
+    const codeTd = tds[colMap.itemCode ?? 1];
+    const nameTd = tds[colMap.itemName ?? 2];
+    const codeVal = normalizeText(codeTd ? (codeTd.querySelector('input')?.value || codeTd.innerText) : '');
+    const nameVal = normalizeText(nameTd ? (nameTd.querySelector('input')?.value || nameTd.innerText) : '');
+    return !codeVal && !nameVal;
   }
 
   function findItemsTable() {
@@ -845,24 +1020,54 @@ const AMIS_FILLER_JS = `(() => {
 
       if (stopRequested) return;
 
-      // Step 2: Fill Mã khách hàng FIRST (AMIS auto-populates Tên KH, Địa chỉ, MST, Diễn giải)
+      // Step 2: Fill Mã khách hàng FIRST & wait for AMIS to auto-fill Tên KH and Diễn giải
       if (payload.customerCode) {
         updateHud('Đang chọn Mã khách hàng: ' + payload.customerCode + '...', 22, totalText, true);
         const custInput = findInputByLabel('Mã khách hàng');
         if (custInput) {
           await selectFromCombobox(custInput, payload.customerCode, 650);
-          await sleep(850); // Wait for AMIS to auto-fill customer details & default Diễn giải
+          // Poll up to 3.2s until AMIS auto-populates Diễn giải ("Bán hàng CÔNG TY ...")
+          const descCheck = findInputByLabel('Diễn giải');
+          for (let i = 0; i < 16; i++) {
+            await sleep(200);
+            const val = descCheck ? String(descCheck.value || '').trim() : '';
+            if (val.length > 10 && normalizeText(val) !== 'bán hàng') {
+              await sleep(250);
+              break;
+            }
+          }
         }
       }
 
       if (stopRequested) return;
 
-      // Step 3: Fill Diễn giải AFTER customer selection so AMIS does not overwrite it
-      if (payload.description) {
-        updateHud('Đang điền Diễn giải...', 32, totalText, true);
+      // Step 3: Append " BILL <billCode>" directly after AMIS's auto-filled Diễn giải
+      if (payload.billCode || payload.description) {
+        updateHud('Đang cập nhật Diễn giải...', 32, totalText, true);
         const descInput = findInputByLabel('Diễn giải');
         if (descInput) {
-          await typeAndCommitText(descInput, payload.description);
+          const currentDesc = String(descInput.value || '').trim();
+          const bill = String(payload.billCode || '').trim();
+          let finalDesc = payload.description || currentDesc;
+          if (bill) {
+            if (currentDesc && normalizeText(currentDesc) !== 'bán hàng') {
+              finalDesc = currentDesc.toUpperCase().includes(bill.toUpperCase())
+                ? currentDesc
+                : currentDesc + ' BILL ' + bill;
+            } else if (payload.description) {
+              finalDesc = payload.description;
+            }
+          }
+          await typeAndCommitText(descInput, finalDesc);
+          // Re-verify once after 250ms in case AMIS finishes a delayed customer overwrite
+          await sleep(250);
+          if (bill && !String(descInput.value || '').toUpperCase().includes(bill.toUpperCase())) {
+            const latest = String(descInput.value || '').trim();
+            const patched = latest && normalizeText(latest) !== 'bán hàng'
+              ? latest + ' BILL ' + bill
+              : finalDesc;
+            await typeAndCommitText(descInput, patched);
+          }
         }
       }
 
@@ -884,27 +1089,25 @@ const AMIS_FILLER_JS = `(() => {
         return;
       }
 
-      // Clear default blank row(s) so B/L note appears cleanly at row 1
-      if (payload.clearExistingRows) {
-        const clearBtn = findButtonByText(['xóa hết dòng']);
-        if (clearBtn) {
-          updateHud('Đang dọn trống bảng Hàng tiền...', 42, totalText, true);
-          clickElement(clearBtn);
-          await confirmPopupIfPresent();
-          await sleep(250);
-        }
-      }
-
       const colMap = getColumnMap(table);
       const addNoteBtn = () => findButtonByText(['thêm ghi chú', '+ thêm ghi chú']);
       const addRowBtn = () => findButtonByText(['+ thêm dòng', 'thêm dòng']);
 
       async function insertNoteRow(noteText) {
         const btn = addNoteBtn();
-        if (!btn) return false;
+        if (!btn) return null;
         const prevCount = getDataRows(table).length;
         clickElement(btn);
-        await sleep(360);
+        let noteRow = null;
+        for (let w = 0; w < 10; w++) {
+          await sleep(120);
+          const rowsNow = getDataRows(table);
+          if (rowsNow.length > prevCount) {
+            noteRow = rowsNow[rowsNow.length - 1];
+            break;
+          }
+        }
+        await sleep(200);
 
         // AMIS automatically focuses the note input in the "Tên hàng" column right after clicking "Thêm ghi chú"
         let activeInput = null;
@@ -918,7 +1121,7 @@ const AMIS_FILLER_JS = `(() => {
 
         if (!activeInput) {
           const rows = getDataRows(table);
-          const noteRow = rows.length > prevCount ? rows[rows.length - 1] : rows[rows.length - 1] || rows[0];
+          noteRow = noteRow || rows[rows.length - 1] || rows[0];
           if (noteRow) {
             activeInput = await activateCellInput(noteRow, colMap.itemName ?? 2);
           }
@@ -927,19 +1130,42 @@ const AMIS_FILLER_JS = `(() => {
         if (activeInput) {
           await typeAndCommitText(activeInput, noteText);
           await sleep(160);
-          return true;
         }
-        return false;
+        return noteRow;
       }
 
-      // Step 6: Top Note (B/L: ...) -> Click "Thêm ghi chú" first, then fill content
+      // Step 6: Top Note (B/L: ...) -> Click "Thêm ghi chú", fill B/L, then delete any empty fee row ABOVE it
       if (payload.topNote) {
         if (stopRequested) return;
-        updateHud('Đang bấm "Thêm ghi chú" và điền: ' + payload.topNote, 48, totalText, true);
-        await insertNoteRow(payload.topNote);
+        updateHud('Đang bấm "Thêm ghi chú" và điền: ' + payload.topNote, 46, totalText, true);
+        const noteRow = await insertNoteRow(payload.topNote);
+        if (payload.clearExistingRows) {
+          await sleep(220);
+          const rowsAfterNote = getDataRows(table);
+          const noteNorm = normalizeText(payload.topNote);
+          let noteIdx = noteRow ? rowsAfterNote.indexOf(noteRow) : -1;
+          if (noteIdx === -1) {
+            noteIdx = rowsAfterNote.findIndex((tr) => normalizeText(tr.innerText).includes(noteNorm));
+          }
+          // Delete any blank fee rows above the newly inserted B/L note row
+          for (let rIdx = noteIdx - 1; rIdx >= 0; rIdx--) {
+            const candidate = rowsAfterNote[rIdx];
+            if (isBlankFeeRow(candidate, colMap)) {
+              deleteRowByTrashIcon(candidate);
+              await sleep(240);
+            }
+          }
+        }
+      } else if (payload.clearExistingRows) {
+        const clearBtn = findButtonByText(['xóa hết dòng']);
+        if (clearBtn) {
+          clickElement(clearBtn);
+          await confirmPopupIfPresent();
+          await sleep(250);
+        }
       }
 
-      // Step 7: Fill each fee row
+      // Step 7: Fill each fee row (never pressing Enter so AMIS never spawns extra/duplicate rows)
       const items = Array.isArray(payload.items) ? payload.items : [];
       for (let i = 0; i < items.length; i++) {
         if (stopRequested) return;
@@ -947,21 +1173,38 @@ const AMIS_FILLER_JS = `(() => {
         const pct = 50 + Math.round(((i + 1) / Math.max(items.length, 1)) * 35);
         updateHud(\`Đang điền dòng \${i + 1}/\${items.length}: \${item.itemCode}...\`, pct, totalText, true);
 
-        const btn = addRowBtn();
-        if (btn) {
-          clickElement(btn);
-          await sleep(320);
-        }
+        // Reuse an existing trailing blank fee row if present; otherwise click "+ Thêm dòng" ONCE
+        let currentRows = getDataRows(table);
+        let row = currentRows[currentRows.length - 1];
+        const canReuseLastRow =
+          row &&
+          isBlankFeeRow(row, colMap) &&
+          normalizeText(row.querySelectorAll('td')[0]?.innerText || '') !== '';
 
-        const currentRows = getDataRows(table);
-        const row = currentRows[currentRows.length - 1];
+        if (!canReuseLastRow) {
+          const prevCount = currentRows.length;
+          const btn = addRowBtn();
+          if (btn) {
+            clickElement(btn);
+            for (let w = 0; w < 12; w++) {
+              await sleep(120);
+              const updatedRows = getDataRows(table);
+              if (updatedRows.length > prevCount) {
+                currentRows = updatedRows;
+                break;
+              }
+            }
+            await sleep(160);
+          }
+          row = currentRows[currentRows.length - 1];
+        }
         if (!row) continue;
 
-        // 7a. Mã hàng
+        // 7a. Mã hàng (TK công nợ & TK doanh thu tự động trên AMIS, không nhập lại)
         const codeInput = await activateCellInput(row, colMap.itemCode ?? 1);
         if (codeInput) {
           await selectFromCombobox(codeInput, item.itemCode, 550);
-          await sleep(450); // Let AMIS auto-fill Tên hàng, ĐVT, TK công nợ, TK doanh thu
+          await sleep(500);
         }
         if (stopRequested) return;
 
@@ -969,7 +1212,7 @@ const AMIS_FILLER_JS = `(() => {
         if (item.quantity !== undefined && colMap.quantity !== undefined) {
           const qtyInput = await activateCellInput(row, colMap.quantity);
           if (qtyInput) {
-            await typeAndCommitText(qtyInput, String(item.quantity));
+            await fillNumericCell(qtyInput, item.quantity);
           }
         }
         if (stopRequested) return;
@@ -978,7 +1221,8 @@ const AMIS_FILLER_JS = `(() => {
         if (item.unitPrice !== undefined && colMap.unitPrice !== undefined) {
           const priceInput = await activateCellInput(row, colMap.unitPrice);
           if (priceInput) {
-            await typeAndCommitText(priceInput, String(Math.round(Number(item.unitPrice) || 0)));
+            await fillNumericCell(priceInput, Math.round(Number(item.unitPrice) || 0));
+            await sleep(150);
           }
         }
         if (stopRequested) return;
@@ -1007,6 +1251,11 @@ const AMIS_FILLER_JS = `(() => {
         if (stopRequested) return;
         updateHud(\`Đang thêm ghi chú cuối (\${i + 1}/\${bottomNotes.length})...\`, 88 + Math.round(((i + 1) / bottomNotes.length) * 10), totalText, true);
         await insertNoteRow(bottomNotes[i]);
+      }
+
+      // Blur active cell cleanly so AMIS finishes recalculating totals
+      if (document.activeElement && typeof document.activeElement.blur === 'function') {
+        document.activeElement.blur();
       }
 
       updateHud('Hoàn tất! Hãy kiểm tra Tổng tiền thanh toán rồi bấm "Cất".', 100, totalText, false);
