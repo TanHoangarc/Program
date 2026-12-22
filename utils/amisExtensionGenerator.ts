@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.6.3';
+export const AMIS_EXTENSION_VERSION = '1.6.4';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 
@@ -380,8 +380,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             const jobCode = tr.getAttribute('data-kb-kml-job') || '';
             const seq = Number(tr.getAttribute('data-kb-kml-seq') || '0');
             let editUrl = '';
+            let debugNote = '';
 
-            // 1) Direct anchor or inline onclick URL
+            // 1) Direct anchor or inline HTML URL
             try {
               const anchor = tr.querySelector('a[href*="biz_shipment/edit"]');
               if (anchor && anchor.getAttribute('href')) {
@@ -396,10 +397,59 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               }
             } catch {}
 
-            // 2) Capture exact URL from KML's own onDblClickRow by temporarily intercepting window.open across same-origin ancestor chain
+            // Locate EasyUI datagrid table, options, and row JSON data for this subgrid row
+            let tableF = null;
+            let rowIdx = Number(tr.getAttribute('datagrid-row-index'));
+            let dgOpts = null;
+            let rData = null;
+
+            if ($) {
+              try {
+                const dgView = tr.closest('.datagrid-view');
+                if (dgView) {
+                  tableF =
+                    dgView.querySelector(':scope > table.datagrid-f') ||
+                    dgView.querySelector('table.datagrid-f') ||
+                    (dgView.parentElement ? dgView.parentElement.querySelector('table.datagrid-f') : null);
+                }
+                if (tableF) {
+                  try {
+                    dgOpts = $(tableF).datagrid('options');
+                  } catch {}
+                  let dataRows = null;
+                  try {
+                    dataRows = $(tableF).datagrid('getRows');
+                  } catch {}
+                  if (!Array.isArray(dataRows) && $.data) {
+                    const st = $.data(tableF, 'datagrid');
+                    if (st && st.data && Array.isArray(st.data.rows)) dataRows = st.data.rows;
+                    if (!dgOpts && st && st.options) dgOpts = st.options;
+                  }
+                  if (Array.isArray(dataRows)) {
+                    if (!isNaN(rowIdx) && dataRows[rowIdx]) {
+                      rData = dataRows[rowIdx];
+                    } else if (jobCode) {
+                      rData = dataRows.find((r) => JSON.stringify(r || '').toUpperCase().includes(jobCode.toUpperCase())) || null;
+                    }
+                  }
+                }
+              } catch {}
+            }
+
+            // 2) Capture exact URL from KML's own dblclick / onDblClickRow / onDblClickCell by hooking window.open & <a>.click()
             if (!editUrl) {
               let captured = '';
               const hookedWins = [];
+              const origAnchorClick = window.HTMLAnchorElement && window.HTMLAnchorElement.prototype ? window.HTMLAnchorElement.prototype.click : null;
+
+              const captureIfUrl = (u) => {
+                if (!u) return false;
+                const s = String(u).trim();
+                if (!s || s === 'about:blank' || /^javascript:/i.test(s)) return false;
+                captured = s;
+                return true;
+              };
+
               try {
                 let curWin = window;
                 for (let depth = 0; depth < 6 && curWin; depth++) {
@@ -407,7 +457,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                     const orig = curWin.open;
                     hookedWins.push({ win: curWin, orig });
                     curWin.open = function (url) {
-                      if (url) captured = String(url);
+                      captureIfUrl(url);
                       return null;
                     };
                     if (curWin === curWin.parent) break;
@@ -417,8 +467,33 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                   }
                 }
 
-                const targetCell = tr.querySelector('td[field]') || tr.querySelector('td') || tr;
-                if ($) {
+                if (origAnchorClick) {
+                  window.HTMLAnchorElement.prototype.click = function () {
+                    const hrefAttr = this.getAttribute('href') || this.href || '';
+                    if (this.target === '_blank' || /biz_shipment|edit/i.test(hrefAttr)) {
+                      if (captureIfUrl(hrefAttr)) return;
+                    }
+                    return origAnchorClick.apply(this, arguments);
+                  };
+                }
+
+                // 2a. Directly invoke EasyUI onDblClickRow / onDblClickCell if defined
+                if (dgOpts && typeof dgOpts.onDblClickRow === 'function' && rData) {
+                  try {
+                    dgOpts.onDblClickRow.call(tableF, isNaN(rowIdx) ? 0 : rowIdx, rData);
+                  } catch {}
+                }
+                if (!captured && dgOpts && typeof dgOpts.onDblClickCell === 'function') {
+                  try {
+                    const jobTd = tr.querySelector('td[field*="job"], td[field]') || tr.querySelector('td');
+                    const fld = jobTd ? jobTd.getAttribute('field') || '' : '';
+                    dgOpts.onDblClickCell.call(tableF, isNaN(rowIdx) ? 0 : rowIdx, fld, jobCode);
+                  } catch {}
+                }
+
+                // 2b. Trigger jQuery & native dblclick on cell and row
+                const targetCell = tr.querySelector('td[field*="job"], td[field]') || tr.querySelector('td') || tr;
+                if (!captured && $) {
                   try {
                     $(targetCell).trigger('dblclick');
                   } catch {}
@@ -430,7 +505,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                 }
                 if (!captured) {
                   try {
-                    targetCell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
+                    targetCell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2, view: window }));
                   } catch {}
                 }
               } finally {
@@ -438,6 +513,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                   try {
                     item.win.open = item.orig;
                   } catch {}
+                }
+                if (origAnchorClick) {
+                  window.HTMLAnchorElement.prototype.click = origAnchorClick;
                 }
               }
 
@@ -450,26 +528,48 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               }
             }
 
-            // 3) EasyUI datagrid getRows fallback for shipment id
-            if (!editUrl && $) {
+            // 3) Inspect onDblClickRow source + EasyUI row JSON data for shipment ID
+            if (!editUrl && rData) {
               try {
-                const dgView = tr.closest('.datagrid-view');
-                const rowIdx = Number(tr.getAttribute('datagrid-row-index'));
-                if (dgView && !isNaN(rowIdx)) {
-                  const tableF = dgView.querySelector('table.datagrid-f');
-                  if (tableF) {
-                    const dataRows = $(tableF).datagrid('getRows');
-                    const rData = Array.isArray(dataRows) ? dataRows[rowIdx] : null;
-                    const idVal = rData && (rData.id || rData.shipment_id || rData.biz_shipment_id || rData.ship_id);
-                    if (idVal && /^\\d+$/.test(String(idVal).trim())) {
-                      editUrl = new URL('/biz_shipment/edit/' + String(idVal).trim(), location.href).href;
+                // 3a. Parse exact field name from onDblClickRow function source if present
+                if (dgOpts && typeof dgOpts.onDblClickRow === 'function') {
+                  const fnSrc = dgOpts.onDblClickRow.toString();
+                  const srcMatch = fnSrc.match(/biz_shipment\\/edit\\/['"]?\\s*\\+\\s*[a-zA-Z0-9_$]+\\.([a-zA-Z0-9_$]+)/i);
+                  if (srcMatch && srcMatch[1] && rData[srcMatch[1]]) {
+                    editUrl = new URL('/biz_shipment/edit/' + String(rData[srcMatch[1]]).trim(), location.href).href;
+                  }
+                }
+                // 3b. Known ID keys on row data
+                if (!editUrl) {
+                  const preferredKeys = ['id', 'shipment_id', 'biz_shipment_id', 'ship_id', 's_id', 'biz_id', 'job_id', 'shipmentId', 'ID'];
+                  let idVal = null;
+                  for (const k of preferredKeys) {
+                    if (rData[k] !== undefined && rData[k] !== null && /^\\d+$/.test(String(rData[k]).trim())) {
+                      idVal = String(rData[k]).trim();
+                      break;
                     }
+                  }
+                  if (!idVal) {
+                    for (const [k, v] of Object.entries(rData)) {
+                      if (/id$/i.test(k) && v !== null && v !== undefined && /^\\d+$/.test(String(v).trim()) && Number(v) > 0) {
+                        idVal = String(v).trim();
+                        break;
+                      }
+                    }
+                  }
+                  if (idVal) {
+                    editUrl = new URL('/biz_shipment/edit/' + idVal, location.href).href;
                   }
                 }
               } catch {}
             }
 
-            out.push({ seq, jobCode, editUrl });
+            if (!editUrl) {
+              const rKeys = rData ? Object.keys(rData).slice(0, 8).join(',') : 'no_rData';
+              debugNote = 'tableF=' + Boolean(tableF) + ',idx=' + rowIdx + ',keys=' + rKeys;
+            }
+
+            out.push({ seq, jobCode, editUrl, debugNote });
           }
 
           return out;
@@ -487,6 +587,44 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     } catch {
       return [];
     }
+  }
+
+  async function triggerMainWorldDblClickRow(desktopTabId, seq, jobCode) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: desktopTabId, allFrames: true },
+        world: 'MAIN',
+        args: [seq, jobCode],
+        func: (targetSeq, targetJob) => {
+          const tr =
+            document.querySelector('tr[data-kb-kml-seq="' + targetSeq + '"]') ||
+            (targetJob ? document.querySelector('tr[data-kb-kml-job="' + targetJob + '"]') : null);
+          if (!tr) return false;
+          const $ = window.jQuery || window.$ || null;
+          const targetCell = tr.querySelector('td[field*="job"], td[field]') || tr.querySelector('td') || tr;
+
+          // 1) Try native click + dblclick sequence
+          try {
+            targetCell.scrollIntoView({ behavior: 'instant', block: 'nearest' });
+          } catch {}
+          targetCell.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, detail: 1, view: window }));
+          targetCell.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, detail: 1, view: window }));
+          targetCell.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, view: window }));
+          targetCell.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, detail: 2, view: window }));
+          targetCell.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, detail: 2, view: window }));
+          targetCell.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2, view: window }));
+          targetCell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2, view: window }));
+
+          // 2) Also trigger via jQuery if present
+          if ($) {
+            try {
+              $(targetCell).trigger('dblclick');
+            } catch {}
+          }
+          return true;
+        }
+      });
+    } catch {}
   }
 
   async function waitForNewKmlTab(beforeTabIds, timeoutMs = 5500) {
@@ -619,23 +757,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             if (editUrl) {
               jobTab = await chrome.tabs.create({ url: editUrl, active: true });
             } else {
-              // Fallback: activate desktop tab, real double-click row, and detect newly opened tab
+              // Fallback: activate desktop tab, real MAIN-world double-click on subgrid row, and detect newly opened tab
               await chrome.tabs.update(targetTab.id, { active: true }).catch(() => {});
               await sleep(250);
               const existingTabs = await chrome.tabs.query({
                 url: ['http://kml.kimberryline.com/*', 'https://kml.kimberryline.com/*']
               });
               const beforeIds = new Set(existingTabs.map((t) => t.id));
-              await sendKmlMessage(
-                targetTab.id,
-                {
-                  type: 'KML_DBLCLICK_SUBGRID_ROW',
-                  seq: item.seq,
-                  jobCode
-                },
-                2
-              );
-              jobTab = await waitForNewKmlTab(beforeIds, 5500);
+              await triggerMainWorldDblClickRow(targetTab.id, item.seq, jobCode);
+              jobTab = await waitForNewKmlTab(beforeIds, 6000);
             }
 
             if (jobTab && jobTab.id !== undefined) {
@@ -2188,16 +2318,16 @@ const KML_LOADER_JS = `(() => {
     el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
     el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
 
-    // For EasyUI dummy <a href="javascript:void(0)"> links, preventDefault stops MV3 CSP error while still running all jQuery/onclick handlers
+    // For EasyUI dummy <a href="javascript:void(0)"> links, capture-phase preventDefault stops MV3 CSP error even if inner handlers call stopPropagation()
     if (anchor && isDummyJsUrl) {
       const preventDummyNav = (ev) => {
         ev.preventDefault();
       };
-      anchor.addEventListener('click', preventDummyNav, { once: true });
+      anchor.addEventListener('click', preventDummyNav, { capture: true, once: true });
       try {
         el.click();
       } finally {
-        anchor.removeEventListener('click', preventDummyNav);
+        anchor.removeEventListener('click', preventDummyNav, { capture: true });
       }
     } else {
       el.click();
