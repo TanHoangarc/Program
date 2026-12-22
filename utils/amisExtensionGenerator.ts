@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.6.1';
+export const AMIS_EXTENSION_VERSION = '1.6.2';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 
@@ -362,27 +362,26 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               }
             } catch {}
 
-            // 2) Capture exact URL from KML's own onDblClickRow by temporarily intercepting window.open
+            // 2) Capture exact URL from KML's own onDblClickRow by temporarily intercepting window.open across same-origin ancestor chain
             if (!editUrl) {
               let captured = '';
-              const origWinOpen = window.open;
-              let origTopOpen = null;
-              let hookedTop = false;
+              const hookedWins = [];
               try {
-                window.open = function (url) {
-                  if (url) captured = String(url);
-                  return null;
-                };
-                try {
-                  if (window.top && window.top !== window) {
-                    origTopOpen = window.top.open;
-                    window.top.open = function (url) {
+                let curWin = window;
+                for (let depth = 0; depth < 6 && curWin; depth++) {
+                  try {
+                    const orig = curWin.open;
+                    hookedWins.push({ win: curWin, orig });
+                    curWin.open = function (url) {
                       if (url) captured = String(url);
                       return null;
                     };
-                    hookedTop = true;
+                    if (curWin === curWin.parent) break;
+                    curWin = curWin.parent;
+                  } catch {
+                    break;
                   }
-                } catch {}
+                }
 
                 const targetCell = tr.querySelector('td[field]') || tr.querySelector('td') || tr;
                 if ($) {
@@ -401,10 +400,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                   } catch {}
                 }
               } finally {
-                window.open = origWinOpen;
-                if (hookedTop) {
+                for (const item of hookedWins) {
                   try {
-                    window.top.open = origTopOpen;
+                    item.win.open = item.orig;
                   } catch {}
                 }
               }
@@ -2343,24 +2341,83 @@ const KML_LOADER_JS = `(() => {
 
   function extractSubgridData(doc, bookingNo) {
     const bookingUpper = String(bookingNo || '').trim().toUpperCase();
-    const detailContainers = Array.from(doc.querySelectorAll('.datagrid-row-detail')).filter(isVisible);
+    const allDocs = getAllDocs();
 
-    // Search inside .datagrid-row-detail (or any nested datagrid whose header contains "Job No" / "consol_no")
-    let subgridRoot = detailContainers.find((c) => {
-      const txt = normalizeText(c.innerText || '');
-      return txt.includes('job no') || txt.includes('consol_no') || /kml00[a-z0-9]+/i.test(txt);
-    });
+    const getHeaderText = (rootEl) => {
+      const headers = Array.from(rootEl.querySelectorAll('.datagrid-header, thead'));
+      return normalizeText(headers.map((h) => h.innerText || h.textContent || '').join(' '));
+    };
 
+    const isSubgridHeader = (hTxt) => {
+      // Subgrid uniquely has "job no" and ("consol_no" / "shipper_ref" / "cus_no" / "node")
+      // Exclude the outer main grid which has "booking_etd" / "consol pod"
+      if (hTxt.includes('booking_etd') || hTxt.includes('consol pod')) return false;
+      return (
+        hTxt.includes('job no') &&
+        (hTxt.includes('consol') || hTxt.includes('shipper_ref') || hTxt.includes('cus_no') || hTxt.includes('node'))
+      );
+    };
+
+    // 1) Search across ALL documents (including iframes inside .datagrid-row-detail) for the EasyUI subgrid .datagrid-view
+    let subgridRoot = null;
+    const candidateViews = [];
+    for (const d of allDocs) {
+      const views = Array.from(d.querySelectorAll('.datagrid-view, .datagrid-wrap'));
+      for (const v of views) {
+        const style = d.defaultView ? d.defaultView.getComputedStyle(v) : null;
+        if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+        const hTxt = getHeaderText(v);
+        if (isSubgridHeader(hTxt)) {
+          candidateViews.push(v);
+        }
+      }
+    }
+    if (candidateViews.length > 0) {
+      // Prefer innermost subgrid view (so we never pick an outer wrapper)
+      const innermost = candidateViews.filter((v) => !candidateViews.some((o) => o !== v && v.contains(o)));
+      subgridRoot = innermost[0] || candidateViews[0];
+    }
+
+    // 2) Fallback: look inside .datagrid-row-detail (including any nested iframe document inside it)
     if (!subgridRoot) {
-      // Fallback: look across all docs for a datagrid containing "Job No" & "consol_no"
-      for (const d of getAllDocs()) {
-        const views = Array.from(d.querySelectorAll('.datagrid-view, .datagrid-wrap')).filter(isVisible);
-        const found = views.find((v) => {
-          const hTxt = normalizeText(v.querySelector('.datagrid-header')?.innerText || '');
-          return hTxt.includes('job no') && hTxt.includes('consol');
+      for (const d of allDocs) {
+        const details = Array.from(d.querySelectorAll('.datagrid-row-detail')).filter((el) => {
+          const st = d.defaultView ? d.defaultView.getComputedStyle(el) : null;
+          return !st || (st.display !== 'none' && st.visibility !== 'hidden');
         });
-        if (found) {
-          subgridRoot = found;
+        for (const det of details) {
+          const fr = det.querySelector('iframe, frame');
+          if (fr) {
+            try {
+              if (fr.contentDocument && fr.contentDocument.body) {
+                const subTxt = normalizeText(fr.contentDocument.body.innerText || '');
+                if (subTxt.includes('job no') || subTxt.includes('consol_no') || /kml00[a-z0-9]+/i.test(subTxt)) {
+                  subgridRoot = fr.contentDocument.querySelector('.datagrid-view') || fr.contentDocument.body;
+                  break;
+                }
+              }
+            } catch {}
+          }
+          const detTxt = normalizeText(det.innerText || '');
+          if (detTxt.includes('job no') || detTxt.includes('consol_no') || /kml00[a-z0-9]+/i.test(detTxt)) {
+            subgridRoot = det.querySelector('.datagrid-view') || det;
+            break;
+          }
+        }
+        if (subgridRoot) break;
+      }
+    }
+
+    // 3) Fallback: any plain table across all docs containing "Job No" and "consol_no"
+    if (!subgridRoot) {
+      for (const d of allDocs) {
+        const tables = Array.from(d.querySelectorAll('table'));
+        const foundTbl = tables.find((t) => {
+          const txt = normalizeText(t.innerText || '');
+          return txt.includes('job no') && (txt.includes('consol_no') || /kml00[a-z0-9]+/i.test(txt));
+        });
+        if (foundTbl) {
+          subgridRoot = foundTbl.closest('.datagrid-view') || foundTbl;
           break;
         }
       }
@@ -2371,10 +2428,12 @@ const KML_LOADER_JS = `(() => {
       return null; // Still loading
     }
 
-    // Identify field names from EasyUI subgrid headers
+    // Identify field names from EasyUI subgrid headers (combine view2 + view1 headers)
     let jobField = null;
     let consolField = null;
-    const headerTds = Array.from(subgridRoot.querySelectorAll('.datagrid-header td[field], thead th, thead td'));
+    const headerTds = Array.from(
+      subgridRoot.querySelectorAll('.datagrid-view2 .datagrid-header td[field], .datagrid-header td[field], thead th, thead td')
+    );
     for (const h of headerTds) {
       const txt = normalizeText(h.innerText || h.textContent);
       const fld = h.getAttribute('field');
@@ -2389,9 +2448,13 @@ const KML_LOADER_JS = `(() => {
     }
 
     // Read body rows from view2 (contains Job No & consol_no) in DOM order (top -> bottom)
-    const bodyContainer = subgridRoot.querySelector('.datagrid-view2 .datagrid-body') || subgridRoot;
+    const bodyContainer =
+      subgridRoot.querySelector('.datagrid-view2 .datagrid-body') ||
+      subgridRoot.querySelector('.datagrid-body') ||
+      subgridRoot;
     const rawRows = Array.from(bodyContainer.querySelectorAll('tr.datagrid-row, tbody tr')).filter((tr) => {
       if (tr.querySelector('th')) return false;
+      if (tr.closest('.datagrid-header')) return false;
       const txt = normalizeText(tr.innerText || tr.textContent);
       return txt.length > 0;
     });
@@ -2402,7 +2465,7 @@ const KML_LOADER_JS = `(() => {
     const rawEntries = [];
 
     // Clear any stale row tags from previous runs
-    for (const d of getAllDocs()) {
+    for (const d of allDocs) {
       for (const oldTr of d.querySelectorAll('tr[data-kb-kml-job]')) {
         oldTr.removeAttribute('data-kb-kml-job');
         oldTr.removeAttribute('data-kb-kml-seq');
@@ -2410,7 +2473,7 @@ const KML_LOADER_JS = `(() => {
     }
 
     for (const tr of rawRows) {
-      // 1) Extract Consol (KML00...)
+      // 1) Extract Consol (KML00...) from consol_no cell, Job No cell, or full row
       if (!foundConsol) {
         const consolCell = consolField ? tr.querySelector('td[field="' + consolField + '"]') : null;
         const consolSearchText = (consolCell ? consolCell.innerText : '') + ' ' + (tr.innerText || '');
@@ -2445,8 +2508,10 @@ const KML_LOADER_JS = `(() => {
             jobCode = link.textContent.trim().toUpperCase();
           }
         }
-      } else {
-        // Fallback: scan row text for typical KML job code (e.g. KMLSHA12140026) that isn't KML00...
+      }
+
+      if (!jobCode) {
+        // Fallback: scan row cells/text for typical KML job code (e.g. KMLSHA12140028) that isn't KML00...
         const tokens = String(tr.innerText || '').match(/\\b[A-Z]{2,}[A-Z0-9]{6,}\\b/g) || [];
         const matchTok = tokens.find((tok) => {
           const up = tok.toUpperCase();
