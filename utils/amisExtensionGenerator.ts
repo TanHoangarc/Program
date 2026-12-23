@@ -1,8 +1,9 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.6.7';
+export const AMIS_EXTENSION_VERSION = '1.6.8';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
+export const UVN_DESKTOP_URL = 'http://uvn.longmerchant-in.com/desktop';
 
 export interface AmisVoucherLinePayload {
   itemCode: string;
@@ -33,9 +34,9 @@ export interface AmisVoucherPayload {
 
 const MANIFEST_JSON = `{
   "manifest_version": 3,
-  "name": "Kimberry → MISA AMIS & KML Auto-Fill",
+  "name": "Kimberry → MISA AMIS, KML & UVN Auto-Fill",
   "version": "${AMIS_EXTENSION_VERSION}",
-  "description": "Tiện ích nội bộ Kimberry: tự động điền Chứng từ bán hàng MISA AMIS (actapp.misa.vn) và tải Consol / Job Code từ System KML (kml.kimberryline.com).",
+  "description": "Tiện ích nội bộ Kimberry: tự động điền MISA AMIS (actapp.misa.vn), tải Consol / Cost từ System KML (kml.kimberryline.com) và Upload HBL từ UVN (uvn.longmerchant-in.com).",
   "permissions": [
     "tabs",
     "storage",
@@ -44,13 +45,15 @@ const MANIFEST_JSON = `{
   "host_permissions": [
     "https://actapp.misa.vn/*",
     "http://kml.kimberryline.com/*",
-    "https://kml.kimberryline.com/*"
+    "https://kml.kimberryline.com/*",
+    "http://uvn.longmerchant-in.com/*",
+    "https://uvn.longmerchant-in.com/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Kimberry → MISA AMIS & KML",
+    "default_title": "Kimberry → MISA AMIS, KML & UVN",
     "default_popup": "popup.html"
   },
   "content_scripts": [
@@ -76,12 +79,25 @@ const MANIFEST_JSON = `{
     },
     {
       "matches": [
+        "http://uvn.longmerchant-in.com/*",
+        "https://uvn.longmerchant-in.com/*"
+      ],
+      "js": [
+        "uvn_loader.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
         "<all_urls>"
       ],
       "exclude_matches": [
         "https://actapp.misa.vn/*",
         "http://kml.kimberryline.com/*",
-        "https://kml.kimberryline.com/*"
+        "https://kml.kimberryline.com/*",
+        "http://uvn.longmerchant-in.com/*",
+        "https://uvn.longmerchant-in.com/*"
       ],
       "js": [
         "bridge.js"
@@ -95,6 +111,7 @@ const MANIFEST_JSON = `{
 const BACKGROUND_JS = `const AMIS_ORIGIN = 'https://actapp.misa.vn';
 const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
+const UVN_DESKTOP_URL = 'http://uvn.longmerchant-in.com/desktop';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1015,6 +1032,206 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     })();
     return true;
   }
+
+  async function sendUvnMessage(tabId, msg, maxAttempts = 6) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await chrome.tabs.sendMessage(tabId, msg);
+        if (res) return res;
+      } catch {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId },
+            files: ['uvn_loader.js']
+          });
+        } catch {}
+      }
+      await sleep(500);
+    }
+    return null;
+  }
+
+  if (message.type === 'KIMBERRY_FETCH_UVN_HBL') {
+    (async () => {
+      const originTabId = _sender && _sender.tab ? _sender.tab.id : null;
+      const originWindowId = _sender && _sender.tab ? _sender.tab.windowId : null;
+      const requestId = message.requestId || '';
+
+      const notifyProgress = (text, current, total) => {
+        if (originTabId !== null && originTabId !== undefined) {
+          chrome.tabs
+            .sendMessage(originTabId, {
+              type: 'KIMBERRY_UVN_PROGRESS',
+              requestId,
+              text,
+              current,
+              total
+            })
+            .catch(() => {});
+        }
+      };
+
+      const notifyItemResult = (item) => {
+        if (originTabId !== null && originTabId !== undefined) {
+          chrome.tabs
+            .sendMessage(originTabId, {
+              type: 'KIMBERRY_UVN_ITEM_RESULT',
+              requestId,
+              jobId: item.jobId,
+              jobCode: item.jobCode,
+              hbl: item.hbl,
+              codes: item.codes || []
+            })
+            .catch(() => {});
+        }
+      };
+
+      const switchBackToKimberry = async () => {
+        try {
+          if (originWindowId !== undefined && originWindowId !== null) {
+            await chrome.windows.update(originWindowId, { focused: true }).catch(() => {});
+          }
+          if (originTabId !== undefined && originTabId !== null) {
+            await chrome.tabs.update(originTabId, { active: true }).catch(() => {});
+          }
+        } catch {}
+      };
+
+      const results = [];
+      try {
+        const inputJobs = Array.isArray(message.jobs) ? message.jobs : [];
+        const pendingJobs = inputJobs
+          .map((j) => ({
+            jobId: String((j && j.jobId) || '').trim(),
+            jobCode: String((j && j.jobCode) || '').trim()
+          }))
+          .filter((j) => j.jobId && j.jobCode);
+
+        if (pendingJobs.length === 0) {
+          sendResponse({
+            ok: false,
+            error: 'Không có Job nào thiếu HBL để tìm trên UVN.',
+            results: []
+          });
+          return;
+        }
+
+        const uvnTabs = await chrome.tabs.query({
+          url: ['http://uvn.longmerchant-in.com/*', 'https://uvn.longmerchant-in.com/*']
+        });
+        let targetTab =
+          uvnTabs.find((t) => (t.url || '').includes('/desktop')) ||
+          uvnTabs.find((t) => t.active) ||
+          uvnTabs[0];
+
+        if (!targetTab) {
+          targetTab = await chrome.tabs.create({ url: UVN_DESKTOP_URL, active: true });
+          await waitForTabComplete(targetTab.id, 25000);
+        } else {
+          if (targetTab.windowId !== undefined) {
+            await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+          }
+          await chrome.tabs.update(targetTab.id, { active: true });
+          await sleep(350);
+        }
+
+        const total = pendingJobs.length;
+        let stoppedEarly = false;
+        let fatalError = '';
+
+        for (let idx = 0; idx < total; idx++) {
+          const item = pendingJobs[idx];
+          const progressText =
+            'Đang tìm HBL trên UVN (' + (idx + 1) + '/' + total + '): ' + item.jobCode + '...';
+          notifyProgress(progressText, idx + 1, total);
+
+          const res = await sendUvnMessage(
+            targetTab.id,
+            {
+              type: 'UVN_SEARCH_HBL',
+              jobCode: item.jobCode,
+              index: idx + 1,
+              total
+            },
+            5
+          );
+
+          if (!res) {
+            fatalError =
+              'Không kết nối được với tab UVN (http://uvn.longmerchant-in.com/desktop). Hãy tải lại (F5) tab UVN rồi thử lại.';
+            break;
+          }
+
+          if (res.stopped) {
+            stoppedEarly = true;
+            break;
+          }
+
+          if (res.fatal) {
+            fatalError = res.error || 'Lỗi khi thao tác trên trang UVN.';
+            break;
+          }
+
+          const hblValue = String(res.hbl || '').trim();
+          const codes = Array.isArray(res.codes) ? res.codes : [];
+          const entry = {
+            jobId: item.jobId,
+            jobCode: item.jobCode,
+            hbl: hblValue,
+            codes,
+            error: res.ok ? '' : (res.error || '')
+          };
+          results.push(entry);
+
+          if (hblValue) {
+            notifyItemResult(entry);
+          }
+
+          await sleep(220);
+        }
+
+        const foundCount = results.filter((r) => r.hbl).length;
+        chrome.tabs
+          .sendMessage(targetTab.id, {
+            type: 'UVN_UPDATE_HUD',
+            text: fatalError
+              ? 'Dừng Upload HBL: ' + fatalError
+              : stoppedEarly
+                ? 'Đã dừng theo yêu cầu. Đã lấy HBL cho ' + foundCount + '/' + results.length + ' Job.'
+                : 'Hoàn tất Upload HBL (' + foundCount + '/' + total + ' Job có mã VNSHA). Đang quay lại Kimberry...',
+            percent: 100,
+            keepVisible: false
+          })
+          .catch(() => {});
+
+        await switchBackToKimberry();
+
+        if (fatalError && foundCount === 0) {
+          sendResponse({
+            ok: false,
+            error: fatalError,
+            results
+          });
+          return;
+        }
+
+        sendResponse({
+          ok: true,
+          stopped: stoppedEarly,
+          warning: fatalError || undefined,
+          results
+        });
+      } catch (err) {
+        await switchBackToKimberry();
+        sendResponse({
+          ok: false,
+          error: err && err.message ? err.message : String(err),
+          results
+        });
+      }
+    })();
+    return true;
+  }
 });
 `;
 
@@ -1121,16 +1338,91 @@ const BRIDGE_JS = `(() => {
           '*'
         );
       }
+      return;
+    }
+
+    if (event.data.type === 'KIMBERRY_UVN_UPLOAD_HBL') {
+      const requestId = event.data.requestId || '';
+      try {
+        chrome.runtime.sendMessage(
+          {
+            type: 'KIMBERRY_FETCH_UVN_HBL',
+            requestId,
+            jobs: Array.isArray(event.data.jobs) ? event.data.jobs : []
+          },
+          (response) => {
+            const runtimeErr = chrome.runtime.lastError;
+            window.postMessage(
+              {
+                type: 'KIMBERRY_UVN_UPLOAD_HBL_RESULT',
+                requestId,
+                ok: !runtimeErr && Boolean(response && response.ok),
+                stopped: Boolean(response && response.stopped),
+                warning: response && response.warning ? response.warning : undefined,
+                results: response && Array.isArray(response.results) ? response.results : [],
+                error: runtimeErr
+                  ? runtimeErr.message
+                  : response && response.error
+                    ? response.error
+                    : undefined
+              },
+              '*'
+            );
+          }
+        );
+      } catch (err) {
+        window.postMessage(
+          {
+            type: 'KIMBERRY_UVN_UPLOAD_HBL_RESULT',
+            requestId,
+            ok: false,
+            results: [],
+            error: err && err.message ? err.message : 'Lỗi kết nối Extension khi tải HBL từ UVN.'
+          },
+          '*'
+        );
+      }
     }
   });
 
   chrome.runtime.onMessage.addListener((message) => {
-    if (message && message.type === 'KIMBERRY_KML_PROGRESS') {
+    if (!message || !message.type) return;
+
+    if (message.type === 'KIMBERRY_KML_PROGRESS') {
       window.postMessage(
         {
           type: 'KIMBERRY_KML_PROGRESS',
           requestId: message.requestId || '',
           text: message.text || ''
+        },
+        '*'
+      );
+      return;
+    }
+
+    if (message.type === 'KIMBERRY_UVN_PROGRESS') {
+      window.postMessage(
+        {
+          type: 'KIMBERRY_UVN_PROGRESS',
+          requestId: message.requestId || '',
+          text: message.text || '',
+          current: message.current,
+          total: message.total
+        },
+        '*'
+      );
+      return;
+    }
+
+    if (message.type === 'KIMBERRY_UVN_ITEM_RESULT') {
+      window.postMessage(
+        {
+          type: 'KIMBERRY_UVN_ITEM_RESULT',
+          requestId: message.requestId || '',
+          jobId: message.jobId || '',
+          jobCode: message.jobCode || '',
+          hbl: message.hbl || '',
+          codes: Array.isArray(message.codes) ? message.codes : []
         },
         '*'
       );
@@ -4424,14 +4716,886 @@ const KML_LOADER_JS = `(() => {
 })();
 `;
 
+const UVN_LOADER_JS = `(() => {
+  if (window.__KIMBERRY_UVN_LOADER_LOADED__) return;
+  window.__KIMBERRY_UVN_LOADER_LOADED__ = true;
+
+  let stopRequested = false;
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function normalizeText(str) {
+    return String(str || '')
+      .replace(/\\u00a0/g, ' ')
+      .replace(/\\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function isVisible(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 1 && rect.height > 1;
+  }
+
+  function getAllDocs() {
+    const docs = [document];
+    const seen = new Set([document]);
+    const queue = [document];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      let frames = [];
+      try {
+        frames = Array.from(cur.querySelectorAll('iframe, frame'));
+      } catch {
+        frames = [];
+      }
+      for (const fr of frames) {
+        try {
+          const d = fr.contentDocument;
+          if (d && !seen.has(d)) {
+            seen.add(d);
+            docs.push(d);
+            queue.push(d);
+          }
+        } catch {}
+      }
+    }
+    return docs;
+  }
+
+  function ensureHud() {
+    let hud = document.getElementById('kimberry-uvn-hud');
+    if (hud) return hud;
+    hud = document.createElement('div');
+    hud.id = 'kimberry-uvn-hud';
+    hud.style.cssText = [
+      'position:fixed',
+      'top:14px',
+      'right:14px',
+      'z-index:2147483647',
+      'width:355px',
+      'background:#0f172a',
+      'color:#f8fafc',
+      'border:1px solid #0284c7',
+      'border-radius:12px',
+      'padding:12px 14px',
+      'box-shadow:0 12px 30px rgba(0,0,0,0.35)',
+      'font-family:Inter,system-ui,-apple-system,sans-serif',
+      'font-size:12px',
+      'line-height:1.45'
+    ].join(';');
+    hud.innerHTML =
+      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:8px;">' +
+      '<strong style="color:#38bdf8;font-size:13px;">Kimberry ← UVN Upload HBL</strong>' +
+      '<div style="display:flex;align-items:center;gap:6px;">' +
+      '<button id="kimberry-uvn-stop" style="background:#dc2626;color:#fff;border:none;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:600;cursor:pointer;">Dừng</button>' +
+      '<button id="kimberry-uvn-close" style="background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:16px;line-height:1;">×</button>' +
+      '</div></div>' +
+      '<div id="kimberry-uvn-status" style="color:#e2e8f0;margin-bottom:8px;">Đang khởi chạy trên UVN...</div>' +
+      '<div style="height:5px;background:#1e293b;border-radius:99px;overflow:hidden;">' +
+      '<div id="kimberry-uvn-bar" style="height:100%;width:10%;background:#0ea5e9;transition:width .25s ease;"></div></div>';
+    document.body.appendChild(hud);
+    const closeBtn = hud.querySelector('#kimberry-uvn-close');
+    if (closeBtn) closeBtn.addEventListener('click', () => hud.remove());
+    const stopBtn = hud.querySelector('#kimberry-uvn-stop');
+    if (stopBtn) {
+      stopBtn.addEventListener('click', () => {
+        stopRequested = true;
+        const st = hud.querySelector('#kimberry-uvn-status');
+        if (st) st.textContent = 'Đang dừng sau Job hiện tại...';
+      });
+    }
+    return hud;
+  }
+
+  function updateHud(text, percent, keepVisible = true) {
+    const hud = ensureHud();
+    const st = hud.querySelector('#kimberry-uvn-status');
+    const bar = hud.querySelector('#kimberry-uvn-bar');
+    if (st) st.textContent = text;
+    if (bar && typeof percent === 'number') {
+      bar.style.width = Math.max(5, Math.min(100, percent)) + '%';
+    }
+    if (!keepVisible) {
+      setTimeout(() => {
+        const el = document.getElementById('kimberry-uvn-hud');
+        if (el) el.remove();
+      }, 4500);
+    }
+  }
+
+  function clickEl(el, dbl = false) {
+    if (!el) return;
+    try {
+      el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    } catch {}
+
+    // Prevent MV3 CSP errors on dummy href="javascript:void(0)" anchors
+    const anchor =
+      el.tagName === 'A'
+        ? el
+        : typeof el.closest === 'function'
+          ? el.closest('a')
+          : null;
+    const isJsAnchor = Boolean(
+      anchor &&
+        /^javascript:/i.test(String(anchor.getAttribute('href') || '').trim())
+    );
+    const preventDummyNav = (ev) => ev.preventDefault();
+    if (isJsAnchor) {
+      anchor.addEventListener('click', preventDummyNav, { capture: true, once: true });
+    }
+
+    const opts = { bubbles: true, cancelable: true, view: el.ownerDocument.defaultView || window };
+    el.dispatchEvent(new MouseEvent('mouseover', opts));
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    el.click();
+    if (dbl) {
+      el.dispatchEvent(new MouseEvent('dblclick', opts));
+    }
+
+    if (isJsAnchor) {
+      setTimeout(() => {
+        try {
+          anchor.removeEventListener('click', preventDummyNav, { capture: true });
+        } catch {}
+      }, 0);
+    }
+  }
+
+  function setInputValue(input, value) {
+    if (!input) return;
+    const doc = input.ownerDocument || document;
+    const win = doc.defaultView || window;
+    input.focus();
+    const proto =
+      input.tagName === 'TEXTAREA'
+        ? win.HTMLTextAreaElement.prototype
+        : win.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(input, value);
+    else input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'a' }));
+  }
+
+  function isLoginPage() {
+    const pw = document.querySelector('input[type="password"]');
+    if (pw && isVisible(pw)) {
+      const hasDesktop = Boolean(
+        findShipmentDesktopIcon() || findShipmentGridDoc() || findQueryDialogInfo()
+      );
+      return !hasDesktop;
+    }
+    return false;
+  }
+
+  function findShipmentDesktopIcon() {
+    const docs = getAllDocs();
+    for (const d of docs) {
+      const candidates = Array.from(d.querySelectorAll('a, li, div, span, td, p')).filter((el) => {
+        if (!isVisible(el)) return false;
+        const txt = normalizeText(el.innerText || el.textContent);
+        if (txt !== 'shipment') return false;
+        const r = el.getBoundingClientRect();
+        return r.width <= 180 && r.height <= 140;
+      });
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => {
+          const aHasImg = a.querySelector('img') || a.closest('a, li, div')?.querySelector('img') ? 0 : 1;
+          const bHasImg = b.querySelector('img') || b.closest('a, li, div')?.querySelector('img') ? 0 : 1;
+          if (aHasImg !== bHasImg) return aHasImg - bHasImg;
+          return a.getBoundingClientRect().left - b.getBoundingClientRect().left;
+        });
+        const best = candidates[0];
+        const clickable = best.closest('a, li, .shortcut, .desktop-icon, .icon') || best.parentElement || best;
+        return isVisible(clickable) ? clickable : best;
+      }
+    }
+    return null;
+  }
+
+  function findShipmentGridDoc() {
+    const docs = getAllDocs();
+    for (const d of docs) {
+      const headers = Array.from(d.querySelectorAll('.datagrid-header td, th')).map((el) =>
+        normalizeText(el.innerText || el.textContent)
+      );
+      const hasShipmentCols =
+        headers.some((h) => h === 'shipment_no' || h.includes('shipment_no')) ||
+        (headers.some((h) => h === 'created_time' || h === 'created by') &&
+          headers.some((h) => h === 'node' || h === 'client code' || h === 'import or export'));
+      if (hasShipmentCols) return d;
+    }
+    return null;
+  }
+
+  function findShipmentToolbarQueryBtn(doc) {
+    const queryDlg = findQueryDialogInfo();
+    const docs = doc ? [doc, ...getAllDocs().filter((x) => x !== doc)] : getAllDocs();
+    for (const d of docs) {
+      const btns = Array.from(
+        d.querySelectorAll('.datagrid-toolbar a, .datagrid-toolbar button, .l-btn, a, button')
+      ).filter((el) => {
+        if (!isVisible(el)) return false;
+        if (el.closest('.messager-window')) return false;
+        if (queryDlg && queryDlg.container && queryDlg.container !== d.body && queryDlg.container.contains(el)) {
+          return false;
+        }
+        const t = normalizeText(el.innerText || el.textContent);
+        if (t !== 'query' && t !== 'search') return false;
+        const r = el.getBoundingClientRect();
+        return r.width <= 130 && r.height <= 48;
+      });
+      if (btns.length > 0) {
+        // Prefer exact "query" toolbar button (with magnifying glass icon on UVN)
+        btns.sort((a, b) => {
+          const at = normalizeText(a.innerText || a.textContent) === 'query' ? 0 : 1;
+          const bt = normalizeText(b.innerText || b.textContent) === 'query' ? 0 : 1;
+          if (at !== bt) return at - bt;
+          const aTb = a.closest('.datagrid-toolbar') ? 0 : 1;
+          const bTb = b.closest('.datagrid-toolbar') ? 0 : 1;
+          return aTb - bTb;
+        });
+        return btns[0];
+      }
+    }
+    return null;
+  }
+
+  function findQueryDialogInfo() {
+    const docs = getAllDocs();
+    for (const d of docs) {
+      const windows = Array.from(
+        d.querySelectorAll('.window, .panel.window, .easyui-window, .easyui-dialog, [class*="window"]')
+      ).filter((w) => {
+        if (!isVisible(w)) return false;
+        const t = normalizeText(w.innerText || w.textContent);
+        return (
+          (t.includes('query') || t.includes('all in one box')) &&
+          t.includes('search') &&
+          (t.includes('reset') || t.includes('mbl no') || t.includes('like') || t.includes('all in one box'))
+        );
+      });
+      if (windows.length > 0) {
+        windows.sort((a, b) => {
+          const za = Number(window.getComputedStyle(a).zIndex) || 0;
+          const zb = Number(window.getComputedStyle(b).zIndex) || 0;
+          return zb - za;
+        });
+        return { doc: d, container: windows[0] };
+      }
+
+      // Direct check if Query dialog is inside an iframe
+      const bodyText = normalizeText(d.body ? d.body.innerText : '');
+      if (
+        (bodyText.includes('all in one box') || (bodyText.includes('mbl no') && bodyText.includes('like'))) &&
+        bodyText.includes('search') &&
+        bodyText.includes('reset')
+      ) {
+        return { doc: d, container: d.body };
+      }
+    }
+    return null;
+  }
+
+  function isGridLoading(doc) {
+    if (!doc) return false;
+    const masks = Array.from(doc.querySelectorAll('.datagrid-mask, .datagrid-mask-msg'));
+    return masks.some((m) => isVisible(m));
+  }
+
+  function getMainShipmentGridView(doc) {
+    if (!doc) return null;
+    const views = Array.from(doc.querySelectorAll('.datagrid-view')).filter((v) => {
+      if (!isVisible(v)) return false;
+      if (v.closest('.datagrid-row-detail, .ddv, .messager-window')) return false;
+      const hdr = normalizeText(v.querySelector('.datagrid-header')?.innerText || '');
+      return hdr.includes('shipment_no') || hdr.includes('created_time') || hdr.includes('client code');
+    });
+    return views[0] || doc.querySelector('.datagrid-view') || doc;
+  }
+
+  function getMainShipmentRows(doc) {
+    if (!doc) return [];
+    const scope = getMainShipmentGridView(doc) || doc;
+    // Prefer view2 (main scrollable columns containing shipment_no)
+    const view2 = scope.querySelector('.datagrid-view2');
+    const rawRows = Array.from((view2 || scope).querySelectorAll('.datagrid-body tr.datagrid-row')).filter((tr) => {
+      if (tr.closest('.datagrid-row-detail, .ddv')) return false;
+      return isVisible(tr);
+    });
+    const byIdx = new Map();
+    const fallback = [];
+    for (const tr of rawRows) {
+      const idx = tr.getAttribute('datagrid-row-index');
+      if (idx !== null && idx !== '') {
+        if (!byIdx.has(idx)) byIdx.set(idx, tr);
+      } else {
+        fallback.push(tr);
+      }
+    }
+    if (byIdx.size > 0) {
+      return Array.from(byIdx.entries())
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map((e) => e[1]);
+    }
+    return fallback;
+  }
+
+  function findShipmentNoField(doc) {
+    const scope = getMainShipmentGridView(doc) || doc;
+    if (!scope) return '';
+    const headerCells = Array.from(scope.querySelectorAll('.datagrid-header td[field]'));
+    for (const td of headerCells) {
+      const field = String(td.getAttribute('field') || '').trim();
+      const label = normalizeText(td.innerText || td.textContent);
+      if (label === 'shipment_no' || normalizeText(field) === 'shipment_no') {
+        return field;
+      }
+    }
+    for (const td of headerCells) {
+      const field = String(td.getAttribute('field') || '').trim();
+      const label = normalizeText(td.innerText || td.textContent);
+      if (label.includes('shipment_no') || normalizeText(field).includes('shipment_no')) {
+        return field;
+      }
+    }
+    return '';
+  }
+
+  function extractCellLines(cell) {
+    if (!cell) return [];
+    const lines = [];
+    const pushText = (txt) => {
+      String(txt || '')
+        .split(/[\\r\\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((s) => lines.push(s));
+    };
+
+    if (cell.innerText) {
+      pushText(cell.innerText);
+    }
+
+    // Also inspect direct child elements (links, spans, divs) in case innerText concatenates inline tags
+    const childNodes = Array.from(cell.querySelectorAll('a, div, p, span, li'));
+    for (const node of childNodes) {
+      if (node.children.length === 0) {
+        pushText(node.innerText || node.textContent);
+      }
+    }
+
+    if (lines.length === 0) {
+      pushText(cell.textContent);
+    }
+    return lines;
+  }
+
+  function extractVnshaCodesFromGrid(doc) {
+    const rows = getMainShipmentRows(doc);
+    if (rows.length === 0) return { codes: [], rowCount: 0 };
+
+    const shipmentNoField = findShipmentNoField(doc);
+    const seen = new Set();
+    const codes = [];
+
+    const addFromText = (text) => {
+      const tokens = String(text || '').split(/[\\r\\n\\s,;|/]+/);
+      for (const tok of tokens) {
+        const clean = tok.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9_-]+$/g, '');
+        if (/^VNSHA[A-Z0-9_-]*$/i.test(clean) && clean.length >= 6) {
+          const upper = clean.toUpperCase();
+          if (!seen.has(upper)) {
+            seen.add(upper);
+            codes.push(upper);
+          }
+        }
+      }
+    };
+
+    for (const tr of rows) {
+      let targetCell = null;
+      if (shipmentNoField) {
+        targetCell = tr.querySelector('td[field="' + shipmentNoField + '"]');
+      }
+      if (!targetCell) {
+        targetCell =
+          tr.querySelector('td[field="shipment_no"]') ||
+          tr.querySelector('td[field*="shipment_no"]');
+      }
+
+      if (targetCell) {
+        const lines = extractCellLines(targetCell);
+        for (const line of lines) addFromText(line);
+      } else {
+        // Fallback: scan all cells in row for VNSHA...
+        const cells = Array.from(tr.querySelectorAll('td'));
+        for (const c of cells) {
+          const lines = extractCellLines(c);
+          for (const line of lines) addFromText(line);
+        }
+      }
+    }
+
+    return { codes, rowCount: rows.length };
+  }
+
+  async function selectEasyUiComboOption(qDoc, comboEl, targetTexts) {
+    if (!comboEl) return false;
+    const targets = (targetTexts || []).map(normalizeText).filter(Boolean);
+
+    // 1) Try MAIN-world EasyUI API first
+    const comboId = 'uvn_combo_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
+    comboEl.setAttribute('data-kb-kml-combo', comboId);
+    try {
+      const mainRes = await new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          { type: 'KML_SELECT_COMBO_MAIN_WORLD', comboId, targetTexts },
+          (res) => resolve(res || { ok: false })
+        );
+      });
+      if (mainRes && mainRes.ok) {
+        await sleep(180);
+        return true;
+      }
+    } catch {}
+    comboEl.removeAttribute('data-kb-kml-combo');
+
+    // 2) Fallback: click combo arrow & click option in visible panel
+    const arrow = comboEl.querySelector('.combo-arrow, .textbox-icon, a') || comboEl;
+    clickEl(arrow, false);
+    await sleep(320);
+
+    const panels = Array.from(qDoc.querySelectorAll('.combo-p, .combobox-panel, .panel.combo-p')).filter((p) =>
+      isVisible(p)
+    );
+    for (const panel of panels) {
+      const items = Array.from(panel.querySelectorAll('.combobox-item, li, div')).filter((el) => {
+        if (!isVisible(el)) return false;
+        const txt = normalizeText(el.innerText || el.textContent);
+        return targets.includes(txt);
+      });
+      if (items.length > 0) {
+        clickEl(items[0], false);
+        await sleep(180);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function findConditionRowControls(qContainer) {
+    const allTextInputs = Array.from(
+      qContainer.querySelectorAll('input[type="text"], input:not([type])')
+    ).filter((inp) => {
+      if (!isVisible(inp)) return false;
+      if (inp.disabled || inp.readOnly) return false;
+      if (inp.closest('.combo, .textbox')) return false;
+      return true;
+    });
+
+    const fourInOneInput = allTextInputs.find((inp) => {
+      const ph = normalizeText(inp.getAttribute('placeholder'));
+      return ph.includes('bkg') || ph.includes('mbl') || ph.includes('container') || ph.includes('ref');
+    });
+
+    const allCombos = Array.from(qContainer.querySelectorAll('.combo, select')).filter((el) =>
+      isVisible(el)
+    );
+
+    const getComboText = (el) => {
+      if (!el) return '';
+      if (el.tagName === 'SELECT') {
+        const opt = el.options && el.options[el.selectedIndex];
+        return normalizeText((opt && opt.text) || el.value);
+      }
+      const inp = el.querySelector('input.combo-text, input.textbox-text, input');
+      return normalizeText((inp && inp.value) || el.innerText || el.textContent);
+    };
+
+    const likeCombo = allCombos.find((el) => {
+      const t = getComboText(el);
+      return t === 'like' || t === '=' || t === '!=' || t === 'in';
+    });
+
+    let fieldCombo = null;
+    if (likeCombo) {
+      const lr = likeCombo.getBoundingClientRect();
+      fieldCombo = allCombos.find((el) => {
+        if (el === likeCombo) return false;
+        const er = el.getBoundingClientRect();
+        return Math.abs(er.top - lr.top) <= 26 && er.right <= lr.left + 12;
+      });
+    }
+    if (!fieldCombo) {
+      fieldCombo = allCombos.find((el) => {
+        const t = getComboText(el);
+        return t === 'mbl no' || t.includes('mbl') || t.includes('booking');
+      });
+    }
+
+    // Find checkbox on the condition row (left of fieldCombo or labeled "query")
+    let rowCheckbox = null;
+    const checkboxes = Array.from(qContainer.querySelectorAll('input[type="checkbox"]')).filter((cb) =>
+      isVisible(cb)
+    );
+    if (fieldCombo && checkboxes.length > 0) {
+      const fr = fieldCombo.getBoundingClientRect();
+      rowCheckbox =
+        checkboxes.find((cb) => {
+          const cr = cb.getBoundingClientRect();
+          return Math.abs(cr.top - fr.top) <= 26 && cr.left < fr.left;
+        }) || checkboxes[0];
+    } else if (checkboxes.length > 0) {
+      rowCheckbox = checkboxes[0];
+    }
+
+    // Find the text input directly beside "like" (and to the left of "+" button if present)
+    let queryRowInput = null;
+    if (likeCombo) {
+      const lr = likeCombo.getBoundingClientRect();
+      const sameRowRight = allTextInputs.filter((inp) => {
+        if (inp === fourInOneInput) return false;
+        const ir = inp.getBoundingClientRect();
+        return Math.abs(ir.top - lr.top) <= 28 && ir.left >= lr.right - 12;
+      });
+      if (sameRowRight.length > 0) {
+        sameRowRight.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+        queryRowInput = sameRowRight[0];
+      }
+    }
+
+    if (!queryRowInput) {
+      // Fallback: find the "+" button and pick the visible text input directly to its left
+      const plusBtn = Array.from(qContainer.querySelectorAll('button, input[type="button"], a')).find((el) => {
+        if (!isVisible(el)) return false;
+        const t = el.tagName === 'INPUT' ? normalizeText(el.value) : normalizeText(el.innerText || el.textContent);
+        return t === '+';
+      });
+      if (plusBtn) {
+        const pr = plusBtn.getBoundingClientRect();
+        const leftInputs = allTextInputs.filter((inp) => {
+          if (inp === fourInOneInput) return false;
+          const ir = inp.getBoundingClientRect();
+          return Math.abs(ir.top - pr.top) <= 28 && ir.right <= pr.left + 12;
+        });
+        if (leftInputs.length > 0) {
+          leftInputs.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+          queryRowInput = leftInputs[0];
+        }
+      }
+    }
+
+    if (!queryRowInput) {
+      const nonFour = allTextInputs.filter((inp) => inp !== fourInOneInput);
+      if (nonFour.length > 0) queryRowInput = nonFour[0];
+    }
+
+    return {
+      fourInOneInput,
+      rowCheckbox,
+      fieldCombo,
+      fieldComboText: getComboText(fieldCombo),
+      likeCombo,
+      likeComboText: getComboText(likeCombo),
+      queryRowInput,
+      allTextInputs
+    };
+  }
+
+  function findQuerySearchButton(qContainer, fourInOneInput) {
+    const clickableBtns = Array.from(
+      qContainer.querySelectorAll('button, input[type="button"], input[type="submit"], a.l-btn, a')
+    ).filter((el) => isVisible(el));
+
+    const searchBtns = clickableBtns.filter((el) => {
+      const t = el.tagName === 'INPUT' ? normalizeText(el.value) : normalizeText(el.innerText || el.textContent);
+      return t === 'search';
+    });
+
+    const resetBtn = clickableBtns.find((el) => {
+      const t = el.tagName === 'INPUT' ? normalizeText(el.value) : normalizeText(el.innerText || el.textContent);
+      return t === 'reset';
+    });
+
+    // Prefer the wide "search" button on the same row and to the left of "Reset"
+    if (resetBtn) {
+      const rRect = resetBtn.getBoundingClientRect();
+      const besideReset = searchBtns.find((btn) => {
+        const br = btn.getBoundingClientRect();
+        return Math.abs(br.top - rRect.top) <= 26 && br.left < rRect.left;
+      });
+      if (besideReset) return besideReset;
+    }
+
+    // Exclude the small search button beside "all in one box"
+    const nonTopBtns = fourInOneInput
+      ? searchBtns.filter((btn) => {
+          const br = btn.getBoundingClientRect();
+          const fr = fourInOneInput.getBoundingClientRect();
+          return Math.abs(br.top - fr.top) > 22;
+        })
+      : searchBtns;
+
+    const pool = nonTopBtns.length > 0 ? nonTopBtns : searchBtns;
+    if (pool.length === 0) return null;
+    pool.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width);
+    return pool[0];
+  }
+
+  async function ensureShipmentAndQueryOpen(jobCode, index, total, basePercent) {
+    let queryInfo = findQueryDialogInfo();
+    let gridDoc = findShipmentGridDoc();
+
+    if (!gridDoc && !queryInfo) {
+      updateHud('(' + index + '/' + total + ') Đang mở mục Shipment trên UVN...', basePercent, true);
+      const shipmentIcon = findShipmentDesktopIcon();
+      if (!shipmentIcon) {
+        return {
+          ok: false,
+          fatal: true,
+          error: 'Không tìm thấy biểu tượng Shipment trên UVN. Hãy đảm bảo bạn đã đăng nhập tại http://uvn.longmerchant-in.com/desktop.'
+        };
+      }
+      clickEl(shipmentIcon, true);
+      for (let i = 0; i < 32; i++) {
+        await sleep(350);
+        gridDoc = findShipmentGridDoc();
+        queryInfo = findQueryDialogInfo();
+        if (gridDoc || queryInfo) break;
+      }
+      if (!gridDoc && !queryInfo) {
+        return {
+          ok: false,
+          fatal: true,
+          error: 'Đã bấm Shipment trên UVN nhưng cửa sổ Shipment chưa mở ra.'
+        };
+      }
+      await sleep(450);
+    }
+
+    queryInfo = findQueryDialogInfo();
+    if (!queryInfo) {
+      updateHud('(' + index + '/' + total + ') Đang mở hộp thoại Query cho ' + jobCode + '...', basePercent + 2, true);
+      const queryBtn = findShipmentToolbarQueryBtn(gridDoc);
+      if (!queryBtn) {
+        return {
+          ok: false,
+          fatal: true,
+          error: 'Không tìm thấy nút "query" trên thanh công cụ Shipment của UVN.'
+        };
+      }
+      clickEl(queryBtn, false);
+      for (let i = 0; i < 20; i++) {
+        await sleep(250);
+        queryInfo = findQueryDialogInfo();
+        if (queryInfo) break;
+      }
+      if (!queryInfo) {
+        return {
+          ok: false,
+          fatal: true,
+          error: 'Đã bấm nút "query" trên UVN nhưng hộp thoại Query không hiện ra.'
+        };
+      }
+    }
+
+    return { ok: true, gridDoc: findShipmentGridDoc() || gridDoc, queryInfo };
+  }
+
+  async function runUvnSearchHbl(jobCode, index, total) {
+    if (index === 1) stopRequested = false;
+    if (stopRequested) {
+      return { ok: false, stopped: true };
+    }
+
+    const code = String(jobCode || '').trim();
+    const basePercent = Math.round(((index - 1) / Math.max(total, 1)) * 90) + 5;
+
+    if (!code) {
+      return { ok: true, hbl: '', codes: [], rowCount: 0 };
+    }
+
+    if (isLoginPage()) {
+      updateHud('Trang UVN chưa đăng nhập!', 100, false);
+      return {
+        ok: false,
+        fatal: true,
+        error: 'Trang UVN chưa đăng nhập. Vui lòng đăng nhập tại http://uvn.longmerchant-in.com/desktop rồi bấm Upload HBL lại.'
+      };
+    }
+
+    try {
+      const openRes = await ensureShipmentAndQueryOpen(code, index, total, basePercent);
+      if (!openRes.ok) {
+        updateHud(openRes.error || 'Lỗi mở Shipment/Query trên UVN.', 100, false);
+        return openRes;
+      }
+
+      let gridDoc = openRes.gridDoc || openRes.queryInfo.doc;
+      const qDoc = openRes.queryInfo.doc;
+      const qContainer = openRes.queryInfo.container;
+
+      updateHud('(' + index + '/' + total + ') Đang tìm Job: ' + code + '...', basePercent + 4, true);
+
+      const controls = findConditionRowControls(qContainer);
+
+      // Ensure condition row checkbox ("query") is checked
+      if (controls.rowCheckbox && !controls.rowCheckbox.checked) {
+        clickEl(controls.rowCheckbox, false);
+        await sleep(120);
+      }
+
+      // Ensure field combobox is MBL NO
+      if (
+        controls.fieldCombo &&
+        controls.fieldComboText &&
+        controls.fieldComboText !== 'mbl no' &&
+        !controls.fieldComboText.includes('mbl')
+      ) {
+        await selectEasyUiComboOption(qDoc, controls.fieldCombo, ['mbl no', 'mbl_no', 'mbl']);
+      }
+
+      // Ensure operator combobox is like
+      if (
+        controls.likeCombo &&
+        controls.likeComboText &&
+        controls.likeComboText !== 'like'
+      ) {
+        await selectEasyUiComboOption(qDoc, controls.likeCombo, ['like']);
+      }
+
+      if (!controls.queryRowInput) {
+        return {
+          ok: false,
+          fatal: true,
+          error: 'Không tìm thấy ô nhập giá trị bên cạnh "like" trong hộp thoại Query của UVN.'
+        };
+      }
+
+      // Clear "all in one box" if it has stale text
+      if (controls.fourInOneInput && controls.fourInOneInput.value) {
+        setInputValue(controls.fourInOneInput, '');
+      }
+
+      // Fill Job Code beside "like"
+      setInputValue(controls.queryRowInput, code);
+      controls.queryRowInput.dispatchEvent(new Event('blur', { bubbles: true }));
+      await sleep(160);
+
+      const searchBtn = findQuerySearchButton(qContainer, controls.fourInOneInput);
+      if (!searchBtn) {
+        return {
+          ok: false,
+          fatal: true,
+          error: 'Không tìm thấy nút "search" trong hộp thoại Query của UVN.'
+        };
+      }
+
+      gridDoc = findShipmentGridDoc() || gridDoc;
+      const prevRowSig = getMainShipmentRows(gridDoc)
+        .map((r) => normalizeText(r.innerText || r.textContent))
+        .join('|');
+
+      clickEl(searchBtn, false);
+
+      // Wait for EasyUI datagrid to reload (handle fast responses, 0-row responses, and loading mask)
+      let sawMask = false;
+      let sawChange = false;
+      const searchStart = Date.now();
+      let postMaskQuietTicks = 0;
+
+      for (let i = 0; i < 80; i++) {
+        await sleep(160);
+        gridDoc = findShipmentGridDoc() || gridDoc;
+        const loading = isGridLoading(gridDoc);
+        if (loading) {
+          sawMask = true;
+          postMaskQuietTicks = 0;
+          continue;
+        }
+
+        const qStillOpen = Boolean(findQueryDialogInfo());
+        const curSig = getMainShipmentRows(gridDoc)
+          .map((r) => normalizeText(r.innerText || r.textContent))
+          .join('|');
+        if (curSig !== prevRowSig) {
+          sawChange = true;
+        }
+
+        const elapsed = Date.now() - searchStart;
+        if (sawMask) {
+          postMaskQuietTicks++;
+          if (postMaskQuietTicks >= 2 && (!qStillOpen || elapsed >= 1200)) {
+            break;
+          }
+        } else if (sawChange && !qStillOpen && elapsed >= 650) {
+          break;
+        } else if (!qStillOpen && elapsed >= 2000) {
+          break;
+        } else if (elapsed >= 3200) {
+          break;
+        }
+      }
+
+      await sleep(220);
+      gridDoc = findShipmentGridDoc() || gridDoc;
+      const { codes, rowCount } = extractVnshaCodesFromGrid(gridDoc);
+      const hbl = codes.join('+');
+
+      const donePercent = Math.round((index / Math.max(total, 1)) * 95);
+      updateHud(
+        hbl
+          ? '(' + index + '/' + total + ') ' + code + ' → ' + hbl
+          : '(' + index + '/' + total + ') ' + code + ' → Không có mã VNSHA',
+        donePercent,
+        true
+      );
+
+      return { ok: true, hbl, codes, rowCount };
+    } catch (err) {
+      return {
+        ok: false,
+        fatal: false,
+        hbl: '',
+        codes: [],
+        error: err && err.message ? err.message : String(err)
+      };
+    }
+  }
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!message || !message.type) return;
+
+    if (message.type === 'UVN_SEARCH_HBL') {
+      runUvnSearchHbl(message.jobCode, message.index || 1, message.total || 1).then(sendResponse);
+      return true;
+    }
+
+    if (message.type === 'UVN_UPDATE_HUD') {
+      updateHud(message.text || '', message.percent, message.keepVisible !== false);
+      sendResponse({ ok: true });
+      return true;
+    }
+  });
+})();
+`;
+
 const POPUP_HTML = `<!doctype html>
 <html lang="vi">
   <head>
     <meta charset="UTF-8" />
-    <title>Kimberry AMIS & KML Extension</title>
+    <title>Kimberry AMIS, KML & UVN Extension</title>
     <style>
       body {
-        width: 280px;
+        width: 290px;
         margin: 0;
         padding: 14px;
         font-family: Inter, system-ui, -apple-system, sans-serif;
@@ -4484,8 +5648,8 @@ const POPUP_HTML = `<!doctype html>
     </style>
   </head>
   <body>
-    <div class="title">Kimberry AMIS & KML v${AMIS_EXTENSION_VERSION}</div>
-    <div class="desc">Hỗ trợ tự động điền <b>MISA AMIS</b> (Debit Note), tải <b>Consol / Job Code / Container / VND Sell</b> (Thanh toán) và tự động <b>Upload Cost (VND Cost từ Billing POD)</b> theo Consol trên trang Booking.</div>
+    <div class="title">Kimberry AMIS, KML & UVN v${AMIS_EXTENSION_VERSION}</div>
+    <div class="desc">Hỗ trợ tự động điền <b>MISA AMIS</b> (Debit Note), tải <b>Consol / Job / Sell / Cost</b> trên <b>System KML</b> và tự động <b>Upload HBL (VNSHA...)</b> từ <b>UVN</b> cho khách hàng Long Hoang Logistics.</div>
     <div class="card" id="last-info">Đang kiểm tra dữ liệu gần nhất...</div>
     <button id="replay-btn" disabled>Điền lại phiếu gần nhất vào AMIS</button>
     <div class="status" id="status"></div>
@@ -4525,19 +5689,20 @@ const POPUP_JS = `document.addEventListener('DOMContentLoaded', async () => {
 });
 `;
 
-const README_TXT = `HƯỚNG DẪN CÀI ĐẶT TIỆN ÍCH CHROME: KIMBERRY -> MISA AMIS & SYSTEM KML
-====================================================================
+const README_TXT = `HƯỚNG DẪN CÀI ĐẶT TIỆN ÍCH CHROME: KIMBERRY -> MISA AMIS, SYSTEM KML & UVN
+=========================================================================
 
 Bước 1: Giải nén tệp ZIP này ra một thư mục cố định (ví dụ: D:\\Kimberry-AMIS-Extension).
 Bước 2: Mở Google Chrome, gõ lên thanh địa chỉ: chrome://extensions rồi nhấn Enter.
 Bước 3: Bật công tắc "Developer mode" (Chế độ dành cho nhà phát triển) ở góc trên bên phải.
 Bước 4: Bấm nút "Load unpacked" (Tải tiện ích đã giải nén) -> chọn thư mục vừa giải nén ở Bước 1.
-Bước 5: Tải lại (F5) tab Kimberry, tab MISA AMIS (https://actapp.misa.vn/app/SA/SAVoucher) và tab KML (http://kml.kimberryline.com/desktop/index).
+Bước 5: Tải lại (F5) tab Kimberry, tab MISA AMIS (https://actapp.misa.vn/app/SA/SAVoucher), tab KML (http://kml.kimberryline.com/desktop/index) và tab UVN (http://uvn.longmerchant-in.com/desktop).
 
 Tính năng:
 1. Tự động nhập Chứng từ bán hàng MISA AMIS từ trang Debit Note.
 2. Tự động tải Consol (KML00...), danh sách Job Code (từ hàng cuối đến hàng đầu), số Container (20'/40' từ box_info) và VND Sell (từ Billing POD) trên System KML vào form "Nhập Job từ Thanh toán".
 3. Tự động Upload Cost từ System KML (tìm theo consol_no -> mở từng Job -> Billing POD -> lấy VND cost) và cập nhật trực tiếp Cost + Profit cho các Job trong chi tiết Booking.
+4. Tự động Upload HBL từ UVN (http://uvn.longmerchant-in.com/desktop -> Shipment -> query -> tìm Job Code bên cạnh like -> lấy các mã VNSHA... trong cột shipment_no, ghép bằng dấu + nếu có nhiều dòng) cho các Job chưa có HBL khi lọc Năm + Tháng + LONG HOANG LOGISTICS.
 `;
 
 export async function downloadAmisExtensionZip(): Promise<void> {
@@ -4550,6 +5715,7 @@ export async function downloadAmisExtensionZip(): Promise<void> {
   folder.file('bridge.js', BRIDGE_JS);
   folder.file('amis_filler.js', AMIS_FILLER_JS);
   folder.file('kml_loader.js', KML_LOADER_JS);
+  folder.file('uvn_loader.js', UVN_LOADER_JS);
   folder.file('popup.html', POPUP_HTML);
   folder.file('popup.js', POPUP_JS);
   folder.file('HUONG_DAN_CAI_DAT.txt', README_TXT);

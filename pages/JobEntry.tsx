@@ -20,6 +20,9 @@ import {
   RotateCcw,
   HandCoins,
   CloudUpload,
+  Download,
+  Loader2,
+  Check,
 } from "lucide-react";
 import {
   JobData,
@@ -42,6 +45,10 @@ import {
   formatDateVN,
   calculatePaymentStatus,
 } from "../utils";
+import {
+  AMIS_EXTENSION_VERSION,
+  downloadAmisExtensionZip,
+} from "../utils/amisExtensionGenerator";
 import { MONTHS, YEARS, BANKS } from "../constants";
 import * as XLSX from "xlsx";
 import ExcelJS from "exceljs";
@@ -56,10 +63,30 @@ import {
 
 const BACKEND_URL = "https://api.kimberry.id.vn";
 
+const compareSemver = (a: string, b: string): number => {
+  const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+};
+
+const normalizeCustomerKey = (val?: string) =>
+  String(val || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/gi, "d")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
 interface JobEntryProps {
   jobs: JobData[];
   onAddJob: (job: JobData) => void;
-  onEditJob: (job: JobData) => void;
+  onEditJob: (job: JobData | JobData[]) => void;
   onDeleteJob: (id: string) => void;
   customers: Customer[];
   onAddCustomer: (customer: Customer) => void;
@@ -789,6 +816,276 @@ export const JobEntry: React.FC<JobEntryProps> = ({
     setFilterYear(new Date().getFullYear().toString());
   };
 
+  // --- UVN Chrome Extension Upload HBL (Long Hoang Logistics) ---
+  const jobsRef = useRef<JobData[]>(jobs);
+  jobsRef.current = jobs;
+
+  const [extVersion, setExtVersion] = useState<string | null>(null);
+  const [isDownloadingExt, setIsDownloadingExt] = useState(false);
+  const [isUploadingHbl, setIsUploadingHbl] = useState(false);
+  const [uvnHblFeedback, setUvnHblFeedback] = useState<{
+    type: "info" | "success" | "error";
+    text: string;
+    detail?: string;
+    needExtUpdate?: boolean;
+  } | null>(null);
+
+  const isLongHoangFiltered = useMemo(() => {
+    if (
+      !String(filterYear || "").trim() ||
+      !String(filterMonth || "").trim() ||
+      !filterCustomer
+    ) {
+      return false;
+    }
+    const cust = customers.find((c) => c.id === filterCustomer);
+    if (!cust) return false;
+    const normName = normalizeCustomerKey(cust.name);
+    const normCode = normalizeCustomerKey(cust.code);
+    return (
+      normName.includes("long hoang") ||
+      normName.includes("longhoang") ||
+      normCode.includes("longhoang") ||
+      normCode.includes("long hoang") ||
+      normCode === "lhk"
+    );
+  }, [filterYear, filterMonth, filterCustomer, customers]);
+
+  const jobsMissingHbl = useMemo(
+    () =>
+      filteredJobs.filter(
+        (j) =>
+          !String(j.hbl || "").trim() && String(j.jobCode || "").trim() !== "",
+      ),
+    [filteredJobs],
+  );
+
+  const extSupportsUvnHbl = Boolean(
+    extVersion && compareSemver(extVersion, AMIS_EXTENSION_VERSION) >= 0,
+  );
+
+  useEffect(() => {
+    const attrVer = document.documentElement.getAttribute(
+      "data-kimberry-amis-ext",
+    );
+    if (attrVer) setExtVersion(attrVer);
+
+    const handlePong = (event: MessageEvent) => {
+      if (event.source !== window || !event.data || typeof event.data !== "object") {
+        return;
+      }
+      if (event.data.type === "KIMBERRY_AMIS_PONG") {
+        setExtVersion(String(event.data.version || "1.0.0"));
+      }
+    };
+    window.addEventListener("message", handlePong);
+    window.postMessage({ type: "KIMBERRY_AMIS_PING" }, "*");
+    const retry = window.setTimeout(() => {
+      window.postMessage({ type: "KIMBERRY_AMIS_PING" }, "*");
+    }, 800);
+    return () => {
+      window.removeEventListener("message", handlePong);
+      window.clearTimeout(retry);
+    };
+  }, []);
+
+  const handleDownloadExtension = async () => {
+    setIsDownloadingExt(true);
+    try {
+      await downloadAmisExtensionZip();
+      setUvnHblFeedback({
+        type: "info",
+        text: `Đã tải Extension v${AMIS_EXTENSION_VERSION}. Giải nén, vào chrome://extensions bấm Reload (tải lại) rồi F5 lại trang Kimberry & UVN.`,
+      });
+    } catch (err) {
+      console.error(err);
+      setUvnHblFeedback({
+        type: "error",
+        text: "Không thể tạo file ZIP Extension. Vui lòng thử lại.",
+      });
+    } finally {
+      setIsDownloadingExt(false);
+    }
+  };
+
+  const handleUploadHblFromUvn = () => {
+    if (isUploadingHbl) return;
+
+    if (jobsMissingHbl.length === 0) {
+      setUvnHblFeedback({
+        type: "info",
+        text: "Tất cả các Job trong bộ lọc hiện tại đã có mã HBL.",
+      });
+      return;
+    }
+
+    const currentVer =
+      extVersion ||
+      document.documentElement.getAttribute("data-kimberry-amis-ext");
+    if (!currentVer || compareSemver(currentVer, AMIS_EXTENSION_VERSION) < 0) {
+      setUvnHblFeedback({
+        type: "error",
+        text: currentVer
+          ? `Extension hiện tại (v${currentVer}) chưa hỗ trợ Upload HBL từ UVN. Vui lòng tải bản v${AMIS_EXTENSION_VERSION}, giải nén & Reload tại chrome://extensions rồi F5 lại trang.`
+          : `Chưa cài tiện ích Chrome nội bộ Kimberry v${AMIS_EXTENSION_VERSION}. Vui lòng tải Extension, cài tại chrome://extensions rồi F5 lại trang.`,
+        needExtUpdate: true,
+      });
+      return;
+    }
+
+    const targets = jobsMissingHbl.map((j) => ({
+      jobId: j.id,
+      jobCode: String(j.jobCode || "").trim(),
+    }));
+    const requestId = `uvn_hbl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const savedIds = new Set<string>();
+    const savedDetails: string[] = [];
+
+    setIsUploadingHbl(true);
+    setUvnHblFeedback({
+      type: "info",
+      text: `Đang mở UVN (http://uvn.longmerchant-in.com/desktop) để lấy HBL cho ${targets.length} Job chưa có HBL...`,
+    });
+
+    const timeoutMs = Math.max(180000, targets.length * 25000);
+    let timeoutHandle = 0;
+
+    const cleanup = () => {
+      window.removeEventListener("message", handleMsg);
+      window.clearTimeout(timeoutHandle);
+    };
+
+    const handleMsg = (event: MessageEvent) => {
+      if (event.source !== window || !event.data || typeof event.data !== "object") {
+        return;
+      }
+      const data = event.data;
+      if (data.requestId !== requestId) return;
+
+      if (data.type === "KIMBERRY_UVN_PROGRESS") {
+        setUvnHblFeedback({
+          type: "info",
+          text: String(data.text || "Đang tìm HBL trên UVN..."),
+          detail:
+            savedIds.size > 0
+              ? `Đã cập nhật trực tiếp: ${savedIds.size}/${targets.length} Job`
+              : undefined,
+        });
+        return;
+      }
+
+      if (data.type === "KIMBERRY_UVN_ITEM_RESULT") {
+        const jobId = String(data.jobId || "").trim();
+        const jobCode = String(data.jobCode || "").trim();
+        const hbl = String(data.hbl || "").trim();
+        if (jobId && hbl && !savedIds.has(jobId)) {
+          const latest = jobsRef.current.find((j) => j.id === jobId);
+          if (latest) {
+            onEditJob({ ...latest, hbl });
+            savedIds.add(jobId);
+            savedDetails.push(`${jobCode} → ${hbl}`);
+            setUvnHblFeedback({
+              type: "info",
+              text: `Đã cập nhật HBL cho ${jobCode}: ${hbl}`,
+              detail: `Tiến độ lưu: ${savedIds.size}/${targets.length} Job`,
+            });
+          }
+        }
+        return;
+      }
+
+      if (data.type === "KIMBERRY_UVN_UPLOAD_HBL_RESULT") {
+        cleanup();
+        setIsUploadingHbl(false);
+
+        const rawResults: Array<{
+          jobId: string;
+          jobCode: string;
+          hbl: string;
+          error?: string;
+        }> = Array.isArray(data.results) ? data.results : [];
+
+        // Safety net: batch-save any result items not already saved via incremental events
+        const remainingToSave: JobData[] = [];
+        for (const r of rawResults) {
+          const jid = String(r.jobId || "").trim();
+          const hbl = String(r.hbl || "").trim();
+          if (jid && hbl && !savedIds.has(jid)) {
+            const latest = jobsRef.current.find((j) => j.id === jid);
+            if (latest) {
+              remainingToSave.push({ ...latest, hbl });
+              savedIds.add(jid);
+              savedDetails.push(`${r.jobCode} → ${hbl}`);
+            }
+          }
+        }
+        if (remainingToSave.length > 0) {
+          onEditJob(remainingToSave);
+        }
+
+        if (!data.ok && savedIds.size === 0) {
+          setUvnHblFeedback({
+            type: "error",
+            text:
+              String(data.error || "") ||
+              "Không thể tải HBL từ UVN. Hãy kiểm tra bạn đã đăng nhập UVN và thử lại.",
+          });
+          return;
+        }
+
+        const notFound = rawResults
+          .filter((r) => !String(r.hbl || "").trim())
+          .map((r) => r.jobCode)
+          .filter(Boolean);
+
+        const detailParts: string[] = [];
+        if (data.stopped) {
+          detailParts.push("Đã dừng sớm theo yêu cầu.");
+        }
+        if (data.warning) {
+          detailParts.push(String(data.warning));
+        }
+        if (notFound.length > 0) {
+          const preview = notFound.slice(0, 6).join(", ");
+          detailParts.push(
+            `Không thấy mã VNSHA (${notFound.length}): ${preview}${notFound.length > 6 ? "..." : ""}`,
+          );
+        }
+
+        setUvnHblFeedback({
+          type: savedIds.size > 0 ? "success" : "info",
+          text:
+            savedIds.size > 0
+              ? `Hoàn tất Upload HBL: đã cập nhật ${savedIds.size}/${targets.length} Job từ UVN.`
+              : `Đã kiểm tra ${rawResults.length}/${targets.length} Job trên UVN nhưng không tìm thấy mã VNSHA phù hợp.`,
+          detail: detailParts.length > 0 ? detailParts.join(" • ") : undefined,
+        });
+      }
+    };
+
+    window.addEventListener("message", handleMsg);
+    timeoutHandle = window.setTimeout(() => {
+      cleanup();
+      setIsUploadingHbl(false);
+      setUvnHblFeedback({
+        type: savedIds.size > 0 ? "info" : "error",
+        text:
+          savedIds.size > 0
+            ? `Hết thời gian chờ nhưng đã kịp lưu HBL cho ${savedIds.size}/${targets.length} Job. Bạn có thể bấm Upload HBL lại để chạy nốt các Job còn lại.`
+            : "Quá thời gian kết nối với Extension UVN. Hãy F5 lại tab Kimberry & tab UVN rồi thử lại.",
+      });
+    }, timeoutMs);
+
+    window.postMessage(
+      {
+        type: "KIMBERRY_UVN_UPLOAD_HBL",
+        requestId,
+        jobs: targets,
+      },
+      "*",
+    );
+  };
+
   const formatCurrency = (val: number) =>
     new Intl.NumberFormat("vi-VN", {
       style: "currency",
@@ -843,6 +1140,50 @@ export const JobEntry: React.FC<JobEntryProps> = ({
           >
             <Upload className="w-4 h-4 mr-2" /> Import Excel
           </button>
+          {isLongHoangFiltered && (
+            <>
+              <button
+                type="button"
+                onClick={handleUploadHblFromUvn}
+                disabled={isUploadingHbl}
+                title="Tự động tra cứu trên UVN (uvn.longmerchant-in.com) và cập nhật mã HBL (VNSHA...) cho các Job chưa có HBL"
+                className={`px-3 py-2 rounded-md text-sm font-semibold flex items-center shadow-sm transition-colors border ${
+                  isUploadingHbl
+                    ? "bg-sky-50 border-sky-300 text-sky-700 cursor-wait"
+                    : "bg-sky-600 border-sky-700 text-white hover:bg-sky-700"
+                }`}
+              >
+                {isUploadingHbl ? (
+                  <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                ) : (
+                  <CloudUpload className="w-4 h-4 mr-1.5" />
+                )}
+                <span>
+                  {isUploadingHbl
+                    ? "Đang Upload HBL..."
+                    : jobsMissingHbl.length > 0
+                      ? `Upload HBL (${jobsMissingHbl.length})`
+                      : "Upload HBL"}
+                </span>
+              </button>
+              {!extSupportsUvnHbl && (
+                <button
+                  type="button"
+                  onClick={handleDownloadExtension}
+                  disabled={isDownloadingExt}
+                  title={`Tải Chrome Extension nội bộ phiên bản mới nhất v${AMIS_EXTENSION_VERSION}`}
+                  className="hidden md:flex px-2.5 py-2 bg-amber-50 border border-amber-300 text-amber-800 rounded-md text-xs font-semibold hover:bg-amber-100 items-center shadow-sm"
+                >
+                  {isDownloadingExt ? (
+                    <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 mr-1" />
+                  )}
+                  {extVersion ? `Cập nhật Ext v${AMIS_EXTENSION_VERSION}` : `Tải Ext v${AMIS_EXTENSION_VERSION}`}
+                </button>
+              )}
+            </>
+          )}
           <button
             onClick={handleExportExcel}
             className="hidden md:flex px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-md text-sm font-medium hover:bg-gray-50 items-center shadow-sm font-semibold text-gray-700 hover:text-green-600"
@@ -879,6 +1220,58 @@ export const JobEntry: React.FC<JobEntryProps> = ({
           </button>
         </div>
       </div>
+
+      {/* UVN Upload HBL Progress / Status Banner */}
+      {uvnHblFeedback && (
+        <div
+          className={`mb-4 px-4 py-3 rounded-lg border text-sm flex items-start justify-between gap-3 shadow-sm ${
+            uvnHblFeedback.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+              : uvnHblFeedback.type === "error"
+                ? "bg-red-50 border-red-200 text-red-900"
+                : "bg-sky-50 border-sky-200 text-sky-900"
+          }`}
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            {isUploadingHbl ? (
+              <Loader2 className="w-4 h-4 mt-0.5 shrink-0 animate-spin text-sky-600" />
+            ) : uvnHblFeedback.type === "success" ? (
+              <Check className="w-4 h-4 mt-0.5 shrink-0 text-emerald-600" />
+            ) : (
+              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+            )}
+            <div className="min-w-0">
+              <div className="font-medium leading-snug">{uvnHblFeedback.text}</div>
+              {uvnHblFeedback.detail && (
+                <div className="text-xs opacity-85 mt-1 break-words">
+                  {uvnHblFeedback.detail}
+                </div>
+              )}
+              {uvnHblFeedback.needExtUpdate && (
+                <button
+                  type="button"
+                  onClick={handleDownloadExtension}
+                  disabled={isDownloadingExt}
+                  className="mt-2 inline-flex items-center px-3 py-1.5 rounded-md bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700"
+                >
+                  <Download className="w-3.5 h-3.5 mr-1.5" />
+                  Tải Chrome Extension v{AMIS_EXTENSION_VERSION} (.zip)
+                </button>
+              )}
+            </div>
+          </div>
+          {!isUploadingHbl && (
+            <button
+              type="button"
+              onClick={() => setUvnHblFeedback(null)}
+              className="p-1 rounded hover:bg-black/5 shrink-0"
+              aria-label="Đóng thông báo"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Filter Bar (Collapsed behind icon on mobile, always visible on desktop) */}
       <div
