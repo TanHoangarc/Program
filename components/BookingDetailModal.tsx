@@ -1,11 +1,12 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { BookingSummary, BookingCostDetails, BookingExtensionCost, BookingDeposit } from '../types';
-import { Ship, X, Save, Plus, Trash2, LayoutGrid, FileText, Anchor, Copy, Check, Calendar, FileUp, Eye, ExternalLink, Calculator, RefreshCw, Paperclip, Loader2, Sparkles, CreditCard, Banknote, Edit2, Layers, Lock, Unlock, Target } from 'lucide-react';
+import { BookingSummary, BookingCostDetails, BookingExtensionCost, BookingDeposit, JobData } from '../types';
+import { Ship, X, Save, Plus, Trash2, LayoutGrid, FileText, Anchor, Copy, Check, Calendar, FileUp, Eye, ExternalLink, Calculator, RefreshCw, Paperclip, Loader2, Sparkles, CreditCard, Banknote, Edit2, Layers, Lock, Unlock, Target, CloudUpload, Download, AlertCircle } from 'lucide-react';
 import { formatDateVN, parseDateVN } from '../utils';
 import axios from 'axios';
 import { extractInvoiceDataDirect, getGeminiApiKey } from '../utils/geminiDirectApi';
+import { AMIS_EXTENSION_VERSION, downloadAmisExtensionZip } from '../utils/amisExtensionGenerator';
 
 interface BookingDetailModalProps {
   booking: BookingSummary;
@@ -14,6 +15,7 @@ interface BookingDetailModalProps {
   zIndex?: string;
   onViewJob?: (jobId: string) => void;
   onViewPayment?: (docNo: string, type: 'local' | 'deposit' | 'extension') => void;
+  onBatchUpdateJobs?: (updatedJobs: JobData[]) => void;
 }
 
 const BACKEND_URL = "https://api.kimberry.id.vn";
@@ -202,7 +204,7 @@ const AttachmentRow = ({
     );
 };
 
-export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking, onClose, onSave, onViewJob, zIndex, onViewPayment }) => {
+export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking, onClose, onSave, onViewJob, zIndex, onViewPayment, onBatchUpdateJobs }) => {
 
   const [localCharge, setLocalCharge] = useState({
     ...booking.costDetails.localCharge,
@@ -240,6 +242,265 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
   // AI Analysis State
   const [isAnalyzing, setIsAnalyzing] = useState(false); // For Main LC
   const [analyzingId, setAnalyzingId] = useState<string | null>(null); // For Specific Rows (Extension/Additional)
+
+  // KML Upload Cost (Internal Chrome Extension) State
+  const [kmlExtVersion, setKmlExtVersion] = useState<string | null>(null);
+  const [isUploadingKmlCost, setIsUploadingKmlCost] = useState(false);
+  const [isDownloadingKmlExt, setIsDownloadingKmlExt] = useState(false);
+  const [kmlCostFeedback, setKmlCostFeedback] = useState<{ type: 'info' | 'success' | 'error'; text: string } | null>(null);
+  const isMountedRef = useRef(true);
+
+  const compareSemver = (v1: string, v2: string) => {
+    const a = v1.split('.').map((n) => parseInt(n, 10) || 0);
+    const b = v2.split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      const diff = (a[i] || 0) - (b[i] || 0);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  };
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const handlePong = (event: MessageEvent) => {
+      if (event.source !== window || !event.data || event.data.type !== 'KIMBERRY_AMIS_PONG') return;
+      if (event.data.version) setKmlExtVersion(String(event.data.version));
+    };
+    window.addEventListener('message', handlePong);
+    const attrVer = document.documentElement.getAttribute('data-kimberry-amis-ext');
+    if (attrVer) setKmlExtVersion(attrVer);
+    window.postMessage({ type: 'KIMBERRY_AMIS_PING' }, '*');
+    return () => {
+      isMountedRef.current = false;
+      window.removeEventListener('message', handlePong);
+    };
+  }, []);
+
+  const handleDownloadKmlExtension = async () => {
+    try {
+      setIsDownloadingKmlExt(true);
+      await downloadAmisExtensionZip();
+      setKmlCostFeedback({
+        type: 'info',
+        text: `Đã tải gói Extension v${AMIS_EXTENSION_VERSION} (.zip). Giải nén đè lên thư mục Extension cũ, bấm Tải lại (↻) trên chrome://extensions rồi F5 lại trang Kimberry và KML.`
+      });
+    } catch (err: any) {
+      setKmlCostFeedback({
+        type: 'error',
+        text: err?.message || 'Không thể tải gói Extension ZIP.'
+      });
+    } finally {
+      setIsDownloadingKmlExt(false);
+    }
+  };
+
+  const fetchSingleConsolCostFromKml = (consolCode: string) => {
+    return new Promise<{
+      ok: boolean;
+      error?: string;
+      jobs?: Array<{ jobCode: string; cost: number; costFound: boolean; costSource?: string }>;
+    }>((resolve) => {
+      const requestId = `kb_kml_cost_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      let settled = false;
+
+      const cleanup = () => {
+        window.clearTimeout(timeoutId);
+        window.removeEventListener('message', handleProgress);
+        window.removeEventListener('message', handleResult);
+      };
+
+      const handleProgress = (event: MessageEvent) => {
+        if (event.source !== window || !event.data || event.data.type !== 'KIMBERRY_KML_PROGRESS') return;
+        if (event.data.requestId && event.data.requestId !== requestId) return;
+        if (settled || !isMountedRef.current) return;
+        if (event.data.text) {
+          setKmlCostFeedback({ type: 'info', text: String(event.data.text) });
+        }
+      };
+
+      const handleResult = (event: MessageEvent) => {
+        if (event.source !== window || !event.data || event.data.type !== 'KIMBERRY_KML_LOAD_RESULT') return;
+        if (event.data.requestId && event.data.requestId !== requestId) return;
+        if (settled) return;
+        settled = true;
+        cleanup();
+
+        if (!event.data.ok) {
+          resolve({ ok: false, error: event.data.error || 'Không tải được Cost từ System KML.' });
+          return;
+        }
+
+        const rawJobs = Array.isArray(event.data.jobs) ? event.data.jobs : [];
+        resolve({
+          ok: true,
+          jobs: rawJobs
+            .map((j: any) => ({
+              jobCode: String(j?.jobCode || '').trim(),
+              cost: Math.max(0, Math.round(Number(j?.cost) || 0)),
+              costFound: Boolean(j?.costFound),
+              costSource: String(j?.costSource || '')
+            }))
+            .filter((j: { jobCode: string }) => Boolean(j.jobCode))
+        });
+      };
+
+      const timeoutId = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve({
+          ok: false,
+          error: 'Hết thời gian chờ phản hồi từ System KML. Hãy kiểm tra tab http://kml.kimberryline.com/desktop/index đã đăng nhập và F5 lại cả hai tab.'
+        });
+      }, 180000);
+
+      window.addEventListener('message', handleProgress);
+      window.addEventListener('message', handleResult);
+      window.postMessage(
+        {
+          type: 'KIMBERRY_KML_LOAD',
+          requestId,
+          booking: booking.bookingId,
+          consol: consolCode,
+          searchField: 'consol_no',
+          mode: 'booking_cost'
+        },
+        '*'
+      );
+    });
+  };
+
+  const handleUploadCostFromKml = async () => {
+    if (!onBatchUpdateJobs) return;
+
+    const consolList: string[] = Array.from(
+      new Set<string>(booking.jobs.map((j) => String(j.consol || '').trim()).filter(Boolean))
+    );
+
+    if (consolList.length === 0) {
+      setKmlCostFeedback({
+        type: 'error',
+        text: 'Booking này chưa có số Consol trên các Job nên chưa thể tìm theo consol_no trên System KML.'
+      });
+      return;
+    }
+
+    const latestVer = document.documentElement.getAttribute('data-kimberry-amis-ext') || kmlExtVersion;
+    if (latestVer && latestVer !== kmlExtVersion) setKmlExtVersion(latestVer);
+
+    if (!latestVer || compareSemver(latestVer, AMIS_EXTENSION_VERSION) < 0) {
+      setKmlCostFeedback({
+        type: 'error',
+        text: latestVer
+          ? `Extension hiện tại (v${latestVer}) cần cập nhật lên v${AMIS_EXTENSION_VERSION} để tìm theo consol_no và lấy VND Cost (Billing POD). Hãy bấm "Cập nhật Ext v${AMIS_EXTENSION_VERSION}", giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions và F5 trang này.`
+          : `Chưa phát hiện Extension nội bộ trên Chrome. Hãy bấm "Tải Ext v${AMIS_EXTENSION_VERSION}", cài vào chrome://extensions rồi F5 trang này.`
+      });
+      return;
+    }
+
+    setIsUploadingKmlCost(true);
+    setKmlCostFeedback({
+      type: 'info',
+      text: `Đang truy cập System KML (Shipment) tìm consol_no = ${consolList[0]} để lấy VND Cost (Billing POD)...`
+    });
+
+    try {
+      const scrapedByJobCode = new Map<string, { cost: number; costFound: boolean; costSource?: string }>();
+      const errors: string[] = [];
+
+      for (let i = 0; i < consolList.length; i++) {
+        const cCode = consolList[i];
+        if (consolList.length > 1 && isMountedRef.current) {
+          setKmlCostFeedback({
+            type: 'info',
+            text: `Đang tìm Consol ${i + 1}/${consolList.length}: ${cCode} trên System KML...`
+          });
+        }
+        const res = await fetchSingleConsolCostFromKml(cCode);
+        if (!res.ok) {
+          errors.push(`${cCode}: ${res.error || 'Lỗi không xác định'}`);
+          continue;
+        }
+        (res.jobs || []).forEach((item) => {
+          const key = item.jobCode.trim().toUpperCase();
+          if (key) {
+            scrapedByJobCode.set(key, {
+              cost: item.cost,
+              costFound: item.costFound,
+              costSource: item.costSource
+            });
+          }
+        });
+      }
+
+      if (!isMountedRef.current) return;
+
+      if (scrapedByJobCode.size === 0) {
+        setKmlCostFeedback({
+          type: 'error',
+          text: errors.length > 0 ? errors.join(' | ') : 'Không đọc được danh sách Job nào từ System KML.'
+        });
+        return;
+      }
+
+      const updatedJobs: JobData[] = [];
+      const unmatchedCodes: string[] = [];
+      const unreadableCostCodes: string[] = [];
+
+      booking.jobs.forEach((job) => {
+        const key = String(job.jobCode || '').trim().toUpperCase();
+        const hit = scrapedByJobCode.get(key);
+        if (!hit) {
+          unmatchedCodes.push(job.jobCode);
+          return;
+        }
+        if (!hit.costFound) {
+          unreadableCostCodes.push(job.jobCode);
+          return;
+        }
+        const nextCost = Math.max(0, Math.round(Number(hit.cost) || 0));
+        updatedJobs.push({
+          ...job,
+          cost: nextCost,
+          profit: (job.sell || 0) - nextCost
+        });
+      });
+
+      if (updatedJobs.length === 0) {
+        const reasonParts: string[] = [];
+        if (unreadableCostCodes.length > 0) {
+          reasonParts.push(`Chưa đọc được dòng "VND cost:" trong Billing POD cho ${unreadableCostCodes.join(', ')}`);
+        }
+        if (unmatchedCodes.length > 0) {
+          reasonParts.push(`Không khớp Job Code (${unmatchedCodes.join(', ')}) với dữ liệu KML`);
+        }
+        setKmlCostFeedback({
+          type: 'error',
+          text: reasonParts.length > 0 ? reasonParts.join('. ') : 'Không có Job nào được cập nhật Cost từ KML.'
+        });
+        return;
+      }
+
+      onBatchUpdateJobs(updatedJobs);
+
+      const totalUpdatedCost = updatedJobs.reduce((sum, j) => sum + (j.cost || 0), 0);
+      const notes: string[] = [];
+      if (unmatchedCodes.length > 0) notes.push(`Chưa thấy trên KML: ${unmatchedCodes.join(', ')}`);
+      if (unreadableCostCodes.length > 0) notes.push(`Chưa đọc được VND cost: ${unreadableCostCodes.join(', ')}`);
+      if (errors.length > 0) notes.push(errors.join('; '));
+
+      setKmlCostFeedback({
+        type: 'success',
+        text:
+          `Đã cập nhật & lưu Cost cho ${updatedJobs.length}/${booking.jobs.length} Job từ KML (Consol: ${consolList.join(', ')}). Tổng Cost mới: ${new Intl.NumberFormat('en-US').format(totalUpdatedCost)} VND.` +
+          (notes.length > 0 ? ` (${notes.join(' | ')})` : '')
+      });
+    } finally {
+      if (isMountedRef.current) {
+        setIsUploadingKmlCost(false);
+      }
+    }
+  };
 
   // -----------------------------
   // BALANCING LOGIC (DISTRIBUTION)
@@ -856,16 +1117,16 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
       <div className="bg-white/95 backdrop-blur-xl rounded-2xl shadow-2xl w-full max-w-7xl h-[90vh] flex flex-col overflow-hidden border border-white/50 animate-in zoom-in-95 duration-200">
 
         {/* ================= HEADER ================= */}
-        <div className="px-5 py-3 border-b border-slate-200/60 flex justify-between items-center bg-white/50 shrink-0">
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-4">
+        <div className="px-5 py-3 border-b border-slate-200/60 flex justify-between items-center gap-3 bg-white/50 shrink-0">
+          <div className="flex flex-col gap-1 min-w-0">
+            <div className="flex items-center gap-4 flex-wrap">
                 <h2 className="text-lg font-bold text-slate-800 flex items-center">
                 Booking <span className="ml-2 text-blue-600 bg-blue-50 px-2 py-0.5 rounded text-base border border-blue-100 font-mono">
                     {booking.bookingId}
                 </span>
                 </h2>
                 <div className="h-4 w-px bg-slate-300"></div>
-                <div className="flex space-x-3 text-xs font-medium text-slate-500 items-center">
+                <div className="flex space-x-3 text-xs font-medium text-slate-500 items-center flex-wrap">
                 <span className="flex items-center"><Ship className="w-3.5 h-3.5 mr-1" /> {booking.line}</span>
                 <span className="flex items-center"><Calendar className="w-3.5 h-3.5 mr-1" /> Tháng {booking.month}</span>
                 {uniqueConsols && (
@@ -878,7 +1139,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
             
             {/* Payment Doc Badges */}
             {paymentDocs.length > 0 && (
-                <div className="flex gap-2">
+                <div className="flex gap-2 flex-wrap">
                     {paymentDocs.map((doc, idx) => (
                         <button 
                             key={idx}
@@ -892,10 +1153,69 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
                 </div>
             )}
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-full hover:bg-slate-100 text-slate-400 hover:text-red-500 transition-all">
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onBatchUpdateJobs && (
+              <>
+                {(!kmlExtVersion || compareSemver(kmlExtVersion, AMIS_EXTENSION_VERSION) < 0) && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadKmlExtension}
+                    disabled={isDownloadingKmlExt}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                    title="Tải Chrome Extension nội bộ phiên bản mới nhất"
+                  >
+                    {isDownloadingKmlExt ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    <span>{kmlExtVersion ? `Cập nhật Ext v${AMIS_EXTENSION_VERSION}` : `Tải Ext v${AMIS_EXTENSION_VERSION}`}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleUploadCostFromKml}
+                  disabled={isUploadingKmlCost || !uniqueConsols}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                  title={uniqueConsols ? `Tự động tìm Consol (${uniqueConsols}) trên KML, đọc VND Cost ở Billing POD và lưu vào từng Job` : 'Booking chưa có số Consol'}
+                >
+                  {isUploadingKmlCost ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CloudUpload className="w-3.5 h-3.5" />}
+                  <span>{isUploadingKmlCost ? 'Đang lấy Cost...' : 'Upload Cost'}</span>
+                </button>
+              </>
+            )}
+            <button onClick={onClose} className="p-1.5 rounded-full hover:bg-slate-100 text-slate-400 hover:text-red-500 transition-all">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
+
+        {kmlCostFeedback && (
+          <div
+            className={`px-5 py-2 text-xs font-medium border-b flex items-center justify-between gap-3 shrink-0 ${
+              kmlCostFeedback.type === 'success'
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : kmlCostFeedback.type === 'error'
+                  ? 'bg-red-50 text-red-700 border-red-200'
+                  : 'bg-blue-50 text-blue-700 border-blue-200'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {kmlCostFeedback.type === 'info' && isUploadingKmlCost ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : kmlCostFeedback.type === 'success' ? (
+                <Check className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="break-words">{kmlCostFeedback.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setKmlCostFeedback(null)}
+              className="p-0.5 rounded hover:bg-black/5 shrink-0"
+              aria-label="Đóng thông báo"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* ================= BODY ================= */}
         <div className="flex-1 overflow-hidden flex flex-col md:flex-row bg-slate-50/50">

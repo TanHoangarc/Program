@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.6.5';
+export const AMIS_EXTENSION_VERSION = '1.6.6';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 
@@ -345,6 +345,134 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === 'KML_SELECT_COMBO_MAIN_WORLD') {
+    (async () => {
+      try {
+        const tabId = _sender && _sender.tab ? _sender.tab.id : null;
+        if (!tabId || !message.comboId) {
+          sendResponse({ ok: false });
+          return;
+        }
+        const results = await chrome.scripting.executeScript({
+          target: { tabId, allFrames: true },
+          world: 'MAIN',
+          args: [message.comboId, Array.isArray(message.targetTexts) ? message.targetTexts : []],
+          func: (comboId, targetTexts) => {
+            const norm = (s) =>
+              String(s || '')
+                .replace(/\\u00a0/g, ' ')
+                .replace(/\\s+/g, ' ')
+                .trim()
+                .toLowerCase();
+            const targets = (targetTexts || []).map(norm).filter(Boolean);
+            const comboEl = document.querySelector('[data-kb-kml-combo="' + comboId + '"]');
+            if (!comboEl) return { ok: false };
+            comboEl.removeAttribute('data-kb-kml-combo');
+
+            const $ = window.jQuery || window.$ || null;
+
+            // Plain native <select>
+            if (comboEl.tagName === 'SELECT') {
+              const opts = Array.from(comboEl.options || []);
+              const matchOpt =
+                opts.find((o) => targets.includes(norm(o.text)) || targets.includes(norm(o.value))) ||
+                opts.find((o) => targets.some((t) => norm(o.text).includes(t) || norm(o.value).includes(t)));
+              if (!matchOpt) return { ok: false, reason: 'option_not_found' };
+              comboEl.value = matchOpt.value;
+              comboEl.dispatchEvent(new Event('change', { bubbles: true }));
+              return { ok: true, selectedText: matchOpt.text, selectedValue: matchOpt.value };
+            }
+
+            // EasyUI combobox: locate backing .combobox-f / .combo-f element
+            let srcEl = null;
+            if (
+              comboEl.previousElementSibling &&
+              (comboEl.previousElementSibling.classList.contains('combobox-f') ||
+                comboEl.previousElementSibling.classList.contains('combo-f') ||
+                comboEl.previousElementSibling.tagName === 'SELECT')
+            ) {
+              srcEl = comboEl.previousElementSibling;
+            }
+            if (!srcEl && $ && $.data) {
+              const allF = Array.from(document.querySelectorAll('.combobox-f, .combo-f, select'));
+              for (const el of allF) {
+                try {
+                  const st = $.data(el, 'combo');
+                  if (st && st.combo && st.combo[0] === comboEl) {
+                    srcEl = el;
+                    break;
+                  }
+                } catch {}
+              }
+            }
+
+            if (srcEl && $) {
+              try {
+                const opts = $(srcEl).combobox('options') || {};
+                const valField = opts.valueField || 'value';
+                const textField = opts.textField || 'text';
+                let data = [];
+                try {
+                  data = $(srcEl).combobox('getData') || [];
+                } catch {}
+
+                if (Array.isArray(data) && data.length > 0) {
+                  let matchItem = data.find((item) => {
+                    const tv = norm(item && item[textField]);
+                    const vv = norm(item && item[valField]);
+                    return targets.includes(tv) || targets.includes(vv);
+                  });
+                  if (!matchItem) {
+                    matchItem = data.find((item) => {
+                      const tv = norm(item && item[textField]);
+                      const vv = norm(item && item[valField]);
+                      return targets.some((t) => tv.includes(t) || vv.includes(t));
+                    });
+                  }
+                  if (matchItem) {
+                    const nextVal = matchItem[valField];
+                    const nextText = matchItem[textField];
+                    try {
+                      $(srcEl).combobox('select', nextVal);
+                    } catch {}
+                    try {
+                      $(srcEl).combobox('setValue', nextVal);
+                    } catch {}
+                    return { ok: true, selectedText: String(nextText || ''), selectedValue: String(nextVal || '') };
+                  }
+                }
+
+                // Fallback: <select> options inside backing element
+                if (srcEl.tagName === 'SELECT') {
+                  const sOpts = Array.from(srcEl.options || []);
+                  const matchOpt =
+                    sOpts.find((o) => targets.includes(norm(o.text)) || targets.includes(norm(o.value))) ||
+                    sOpts.find((o) => targets.some((t) => norm(o.text).includes(t) || norm(o.value).includes(t)));
+                  if (matchOpt) {
+                    try {
+                      $(srcEl).combobox('select', matchOpt.value);
+                    } catch {}
+                    try {
+                      $(srcEl).combobox('setValue', matchOpt.value);
+                    } catch {}
+                    return { ok: true, selectedText: matchOpt.text, selectedValue: matchOpt.value };
+                  }
+                }
+              } catch {}
+            }
+
+            return { ok: false, reason: 'easyui_api_unavailable' };
+          }
+        });
+        const hit = (results || []).find((r) => r && r.result && r.result.ok);
+        sendResponse(hit ? hit.result : { ok: false });
+      } catch (err) {
+        sendResponse({ ok: false, error: err && err.message ? err.message : String(err) });
+      }
+    })();
+    return true;
+  }
+
   async function sendKmlMessage(tabId, msg, maxAttempts = 6) {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
@@ -670,9 +798,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       };
 
       try {
+        const mode = message.mode === 'booking_cost' ? 'booking_cost' : 'payment_import';
+        const searchField = message.searchField === 'consol_no' ? 'consol_no' : 'booking';
         const booking = String(message.booking || '').trim();
-        if (!booking) {
-          sendResponse({ ok: false, error: 'Chưa có số Booking để tìm trên KML.' });
+        const consolQuery = String(message.consol || '').trim();
+        const searchValue = searchField === 'consol_no' ? (consolQuery || booking) : (booking || consolQuery);
+
+        if (!searchValue) {
+          sendResponse({
+            ok: false,
+            error: searchField === 'consol_no' ? 'Chưa có số Consol để tìm trên KML.' : 'Chưa có số Booking để tìm trên KML.'
+          });
           return;
         }
 
@@ -695,13 +831,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           await sleep(350);
         }
 
-        notifyProgress('Đang tìm Booking ' + booking + ' trong mục Shipment trên System KML...');
+        notifyProgress(
+          searchField === 'consol_no'
+            ? 'Đang tìm Consol ' + searchValue + ' (consol_no) trong mục Shipment trên System KML...'
+            : 'Đang tìm Booking ' + searchValue + ' trong mục Shipment trên System KML...'
+        );
 
         const searchResult = await sendKmlMessage(
           targetTab.id,
           {
             type: 'KML_EXECUTE_SEARCH',
-            booking
+            booking,
+            consol: consolQuery,
+            searchField,
+            searchValue,
+            mode
           },
           5
         );
@@ -721,7 +865,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           return;
         }
 
-        const consol = searchResult.consol || '';
+        const consol = searchResult.consol || consolQuery || '';
         const jobCodes = Array.isArray(searchResult.jobCodes) ? searchResult.jobCodes : [];
         const baseItems = Array.isArray(searchResult.items)
           ? searchResult.items
@@ -742,7 +886,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           const jobCode = item.jobCode;
           const editUrl = item.directUrl || urlBySeq.get(item.seq) || '';
           const stepLabel =
-            'Đang mở Job ' + (idx + 1) + '/' + totalJobs + ' (' + jobCode + '): lấy Container & Billing POD (VND Sell)...';
+            mode === 'booking_cost'
+              ? 'Đang mở Job ' + (idx + 1) + '/' + totalJobs + ' (' + jobCode + '): mở Billing POD lấy VND Cost...'
+              : 'Đang mở Job ' + (idx + 1) + '/' + totalJobs + ' (' + jobCode + '): lấy Container & Billing POD (VND Sell)...';
           notifyProgress(stepLabel);
           chrome.tabs
             .sendMessage(targetTab.id, {
@@ -778,7 +924,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                   type: 'KML_SCRAPE_JOB_DETAIL',
                   jobCode,
                   index: idx + 1,
-                  total: totalJobs
+                  total: totalJobs,
+                  mode
                 },
                 6
               );
@@ -789,8 +936,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                   cont20: Number(scraped.cont20) || 0,
                   cont40: Number(scraped.cont40) || 0,
                   sell: Number(scraped.sell) || 0,
+                  cost: Number(scraped.cost) || 0,
+                  costFound: Boolean(scraped.costFound),
                   rawBoxInfo: scraped.rawBoxInfo || '',
-                  sellSource: scraped.sellSource || ''
+                  sellSource: scraped.sellSource || '',
+                  costSource: scraped.costSource || ''
                 });
               } else {
                 detailedJobs.push({
@@ -798,8 +948,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                   cont20: 0,
                   cont40: 0,
                   sell: 0,
+                  cost: 0,
+                  costFound: false,
                   rawBoxInfo: '',
-                  sellSource: (scraped && scraped.error) || 'scrape_failed'
+                  sellSource: (scraped && scraped.error) || 'scrape_failed',
+                  costSource: (scraped && scraped.error) || 'scrape_failed'
                 });
               }
             } else {
@@ -808,8 +961,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                 cont20: 0,
                 cont40: 0,
                 sell: 0,
+                cost: 0,
+                costFound: false,
                 rawBoxInfo: '',
-                sellSource: 'tab_open_failed'
+                sellSource: 'tab_open_failed',
+                costSource: 'tab_open_failed'
               });
             }
           } catch {
@@ -818,8 +974,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               cont20: 0,
               cont40: 0,
               sell: 0,
+              cost: 0,
+              costFound: false,
               rawBoxInfo: '',
-              sellSource: 'error'
+              sellSource: 'error',
+              costSource: 'error'
             });
           } finally {
             if (jobTab && jobTab.id !== undefined && jobTab.id !== targetTab.id) {
@@ -831,7 +990,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         chrome.tabs
           .sendMessage(targetTab.id, {
             type: 'KML_UPDATE_HUD',
-            text: 'Hoàn tất tải ' + detailedJobs.length + ' Job từ KML! Đang quay lại Kimberry...',
+            text:
+              mode === 'booking_cost'
+                ? 'Hoàn tất đọc VND Cost cho ' + detailedJobs.length + ' Job từ KML! Đang quay lại Kimberry...'
+                : 'Hoàn tất tải ' + detailedJobs.length + ' Job từ KML! Đang quay lại Kimberry...',
             percent: 100,
             keepVisible: false
           })
@@ -919,7 +1081,10 @@ const BRIDGE_JS = `(() => {
           {
             type: 'KIMBERRY_FETCH_KML_BOOKING',
             requestId,
-            booking: event.data.booking
+            booking: event.data.booking,
+            consol: event.data.consol,
+            searchField: event.data.searchField,
+            mode: event.data.mode
           },
           (response) => {
             const runtimeErr = chrome.runtime.lastError;
@@ -2452,7 +2617,11 @@ const KML_LOADER_JS = `(() => {
         const txt = normalizeText(el.innerText || '');
         const hasSearch = txt.includes('search');
         const hasReset = txt.includes('reset');
-        const hasFourOrBooking = txt.includes('4合1搜索') || txt.includes('booking no') || txt.includes('query');
+        const hasFourOrBooking =
+          txt.includes('4合1搜索') ||
+          txt.includes('booking no') ||
+          txt.includes('consol_no') ||
+          txt.includes('query');
         if (!hasSearch || !hasReset || !hasFourOrBooking) return false;
         const visibleInputs = Array.from(
           el.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"])')
@@ -3334,9 +3503,298 @@ const KML_LOADER_JS = `(() => {
     return null;
   }
 
-  async function runScrapeJobDetailWorkflow(jobCode, index, total) {
+  function extractVndFromCostSegment(text) {
+    if (!text) return null;
+    const raw = String(text).replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ');
+
+    // 1) Explicit "VND cost: 0.00" or "VND cost: 20,082,108.00"
+    let m = raw.match(/vnd\\s*[-_:/]?\\s*cost\\s*[:=：]?\\s*([+-]?\\d[\\d,.]*)/i);
+    if (m && m[1]) {
+      const n = parseKmlNumber(m[1]);
+      if (isFinite(n)) return { value: n, source: 'text:vnd_cost' };
+    }
+
+    // 2) Explicit "Cost(VND): 20,082,108" or "Cost VND: 20,082,108"
+    m = raw.match(/cost\\s*\\(?\\s*vnd\\s*\\)?\\s*[:=：]?\\s*([+-]?\\d[\\d,.]*)/i);
+    if (m && m[1]) {
+      const n = parseKmlNumber(m[1]);
+      if (isFinite(n)) return { value: n, source: 'text:cost_vnd' };
+    }
+
+    // 3) Segment starting at "Cost" stopping before "Profit" / "Sell" / "Receivable" / "AR" -> find "VND <num>" or "<num> VND"
+    const costSegMatch = raw.match(/(?:total\\s*)?cost\\b([\\s\\S]{0,180}?)(?=\\b(?:profit|sell|receivable|ar\\b|usd|应收|利润)|$)/i);
+    if (costSegMatch && costSegMatch[1]) {
+      const seg = costSegMatch[1];
+      let vm = seg.match(/vnd\\s*[:=：]?\\s*([+-]?\\d[\\d,.]*)/i);
+      if (vm && vm[1]) {
+        const n = parseKmlNumber(vm[1]);
+        if (isFinite(n)) return { value: n, source: 'text:cost_segment_vnd_before' };
+      }
+      vm = seg.match(/([+-]?\\d[\\d,.]*)\\s*vnd\\b/i);
+      if (vm && vm[1]) {
+        const n = parseKmlNumber(vm[1]);
+        if (isFinite(n)) return { value: n, source: 'text:cost_segment_vnd_after' };
+      }
+    }
+
+    // 4) Segment starting at "VND" stopping before another currency/label -> find "cost <num>"
+    const vndSegMatch = raw.match(/\\bvnd\\b([\\s\\S]{0,100}?)(?=\\b(?:usd|rmb|cny|eur|hkd|sgd|jpy|sell|profit)|$)/i);
+    if (vndSegMatch && vndSegMatch[1]) {
+      const cm = vndSegMatch[1].match(/cost\\s*[:=：]?\\s*([+-]?\\d[\\d,.]*)/i);
+      if (cm && cm[1]) {
+        const n = parseKmlNumber(cm[1]);
+        if (isFinite(n)) return { value: n, source: 'text:vnd_segment_cost' };
+      }
+    }
+
+    return null;
+  }
+
+  function extractBillingPodVndCost(panelEl) {
+    const roots = getPanelSearchRoots(panelEl);
+
+    // ===== STRATEGY 1: Labeled input / adjacent cell / summary strip matching "VND cost" =====
+    for (const root of roots) {
+      // 1a. Label + sibling input/cell explicitly saying "VND cost" or "VND cost:"
+      const labelEls = Array.from(root.querySelectorAll('td, th, label, span, div, p, b, strong')).filter((el) => {
+        if (!isVisible(el)) return false;
+        const t = normalizeText(el.innerText || el.textContent).replace(/[:：]+$/g, '').trim();
+        if (t.length > 40) return false;
+        return (
+          t === 'vnd cost' ||
+          t === 'cost vnd' ||
+          t === 'cost(vnd)' ||
+          t === 'cost (vnd)' ||
+          t === 'vnd_cost' ||
+          t === 'vnd-cost' ||
+          t === 'total cost(vnd)' ||
+          t === 'total vnd cost'
+        );
+      });
+      for (const lbl of labelEls) {
+        const sib = lbl.nextElementSibling || (lbl.closest('td, th') ? lbl.closest('td, th').nextElementSibling : null);
+        if (sib) {
+          const inp = sib.tagName === 'INPUT' ? sib : sib.querySelector('input:not([type="hidden"])');
+          const valStr = inp ? inp.value : sib.innerText || sib.textContent;
+          const n = parseKmlNumber(valStr);
+          if (isFinite(n)) {
+            return { value: Math.round(n), source: 'label_sibling' };
+          }
+        }
+      }
+
+      // 1b. Summary strip / footer / table / div containing both "VND" and "cost"
+      const summaryCandidates = Array.from(
+        root.querySelectorAll('.datagrid-toolbar, .panel-footer, .panel-header, .datagrid-pager, footer, tr, p, div, span, td, table')
+      ).filter((el) => {
+        if (!isVisible(el)) return false;
+        const txt = String(el.innerText || '').trim();
+        if (txt.length < 6 || txt.length > 800) return false;
+        const low = txt.toLowerCase();
+        return low.includes('vnd') && low.includes('cost');
+      });
+      summaryCandidates.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+      for (const el of summaryCandidates) {
+        const hit = extractVndFromCostSegment(el.innerText || '');
+        if (hit && isFinite(hit.value)) {
+          return { value: Math.round(hit.value), source: hit.source };
+        }
+      }
+    }
+
+    // ===== STRATEGY 2: Summary tables (VND cost column OR Currency x Cost matrix OR Cost row x VND column) =====
+    for (const root of roots) {
+      const tables = Array.from(root.querySelectorAll('table')).filter(isVisible);
+      for (const tbl of tables) {
+        const rows = Array.from(tbl.querySelectorAll('tr')).filter(isVisible);
+        if (rows.length < 2) continue;
+        const headerCells = Array.from(rows[0].querySelectorAll('th, td'));
+        const headers = headerCells.map((c) => normalizeText(c.innerText || c.textContent));
+
+        // 2a. Explicit "VND cost" column
+        const vndCostIdx = headers.findIndex((h) => h.includes('vnd') && h.includes('cost'));
+        if (vndCostIdx >= 0) {
+          for (let r = rows.length - 1; r >= 1; r--) {
+            const cells = rows[r].querySelectorAll('td, th');
+            if (cells[vndCostIdx]) {
+              const n = parseKmlNumber(cells[vndCostIdx].innerText || cells[vndCostIdx].textContent);
+              if (isFinite(n)) return { value: Math.round(n), source: 'table:vnd_cost_col' };
+            }
+          }
+        }
+
+        // 2b. Currency column + Cost column
+        const currIdx = headers.findIndex((h) => h === 'currency' || h === 'curr' || h === 'ccy' || h.includes('currency') || h.includes('币种'));
+        const costColIdx = headers.findIndex((h) => h === 'cost' || h === 'ap' || h === 'payable' || h === 'total cost' || h === '应付');
+        if (currIdx >= 0 && costColIdx >= 0 && rows.length <= 12) {
+          for (let r = 1; r < rows.length; r++) {
+            const cells = rows[r].querySelectorAll('td, th');
+            const cText = normalizeText(cells[currIdx] ? cells[currIdx].innerText : '');
+            if (cText === 'vnd' || cText.startsWith('vnd ')) {
+              const n = parseKmlNumber(cells[costColIdx] ? cells[costColIdx].innerText : '');
+              if (isFinite(n)) return { value: Math.round(n), source: 'table:curr_x_cost' };
+            }
+          }
+        }
+
+        // 2c. Column header "VND" + Row label "Cost"
+        const vndColIdx = headers.findIndex((h) => h === 'vnd' || h === 'vnd total' || h.startsWith('vnd '));
+        if (vndColIdx >= 0) {
+          for (let r = 1; r < rows.length; r++) {
+            const cells = rows[r].querySelectorAll('td, th');
+            const firstLabel = normalizeText(cells[0] ? cells[0].innerText : '');
+            if (firstLabel === 'cost' || firstLabel === 'total cost' || firstLabel === 'ap' || firstLabel === 'payable' || firstLabel.includes('应付')) {
+              const n = parseKmlNumber(cells[vndColIdx] ? cells[vndColIdx].innerText : '');
+              if (isFinite(n)) return { value: Math.round(n), source: 'table:cost_row_x_vnd_col' };
+            }
+          }
+        }
+      }
+    }
+
+    // ===== STRATEGY 3: EasyUI datagrid footer or cost_amount VND rows =====
+    for (const root of roots) {
+      const dgViews = Array.from(root.querySelectorAll('.datagrid-view, .datagrid-wrap')).filter(isVisible);
+      const uniqueViews = dgViews.filter((v) => !dgViews.some((o) => o !== v && v.contains(o)));
+      for (const v of uniqueViews) {
+        const footerEl = v.querySelector('.datagrid-footer, .datagrid-ftable');
+        if (footerEl && isVisible(footerEl)) {
+          const hit = extractVndFromCostSegment(String(footerEl.innerText || ''));
+          if (hit && isFinite(hit.value)) {
+            return { value: Math.round(hit.value), source: 'datagrid_footer_text' };
+          }
+        }
+
+        const headerTds = Array.from(v.querySelectorAll('.datagrid-header td[field]'));
+        let costCurrField = null;
+        let costAmtField = null;
+        for (const h of headerTds) {
+          const fld = h.getAttribute('field') || '';
+          const txt = normalizeText(h.innerText || h.textContent);
+          const fl = fld.toLowerCase();
+          if (!costCurrField && (txt === 'cost' || fl === 'cost_currency' || fl === 'cost_curr' || fl === 'cost')) {
+            costCurrField = fld;
+          }
+          if (!costAmtField && (txt === 'cost_amount' || fl === 'cost_amount' || (txt.includes('cost') && txt.includes('amount')))) {
+            costAmtField = fld;
+          }
+        }
+        if (costCurrField && costAmtField) {
+          const bodyContainer = v.querySelector('.datagrid-view2 .datagrid-body') || v;
+          const bodyRows = Array.from(bodyContainer.querySelectorAll('tr.datagrid-row, tbody tr')).filter((tr) => !tr.querySelector('th'));
+          let sum = 0;
+          let matchedRows = 0;
+          for (const tr of bodyRows) {
+            const cCell = tr.querySelector('td[field="' + costCurrField + '"]');
+            const cVal = normalizeText(cCell ? cCell.innerText : '');
+            if (cVal === 'vnd' || cVal.startsWith('vnd ')) {
+              const aCell = tr.querySelector('td[field="' + costAmtField + '"]');
+              const n = parseKmlNumber(aCell ? aCell.innerText : '');
+              if (isFinite(n)) {
+                sum += n;
+                matchedRows++;
+              }
+            }
+          }
+          if (matchedRows > 0) {
+            return { value: Math.round(sum), source: 'datagrid_vnd_cost_rows(' + matchedRows + ')' };
+          }
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async function runScrapeJobDetailWorkflow(jobCode, index, total, mode) {
     const label = index && total ? ' (' + index + '/' + total + ')' : '';
+    const isCostMode = mode === 'booking_cost';
+
     try {
+      // Cost-only mode (Booking -> Upload Cost): go straight to Billing POD and read VND cost
+      if (isCostMode) {
+        updateHud('Đang mở Billing POD' + label + ' (' + (jobCode || '') + ') để lấy VND Cost...', 40, true);
+
+        let billingPodTab = null;
+        for (let i = 0; i < 20; i++) {
+          billingPodTab = findBillingPodTab(document);
+          if (billingPodTab) break;
+          await sleep(250);
+        }
+
+        let vndCost = 0;
+        let costFound = false;
+        let costSource = 'no_billing_pod_tab';
+
+        if (billingPodTab) {
+          clickEl(billingPodTab, false);
+          await sleep(500);
+
+          let activePanel = getActiveTabPanel(document, billingPodTab);
+          let zeroConfirmTicks = 0;
+
+          for (let i = 0; i < 34; i++) {
+            activePanel = getActiveTabPanel(document, billingPodTab);
+            const loading = isPanelStillLoading(activePanel);
+            const found = !loading ? extractBillingPodVndCost(activePanel) : null;
+
+            if (found && isFinite(found.value)) {
+              if (found.value > 0) {
+                vndCost = found.value;
+                costFound = true;
+                costSource = found.source;
+                break;
+              }
+              // When reading 0.00, wait 2 extra ticks (~700ms) so AJAX summary finishes updating if still initializing
+              zeroConfirmTicks++;
+              if (zeroConfirmTicks >= 3) {
+                vndCost = 0;
+                costFound = true;
+                costSource = found.source;
+                break;
+              }
+            }
+
+            const panelText = normalizeText(
+              getPanelSearchRoots(activePanel)
+                .map((r) => r.innerText || '')
+                .join(' ')
+            );
+            if (!loading && panelText.length > 30 && i >= 12) {
+              const finalTry = extractBillingPodVndCost(activePanel);
+              if (finalTry && isFinite(finalTry.value)) {
+                vndCost = finalTry.value;
+                costFound = true;
+                costSource = finalTry.source;
+              } else {
+                costSource = 'not_found_in_billing_pod';
+              }
+              break;
+            }
+            await sleep(350);
+          }
+        }
+
+        updateHud(
+          'Xong ' + (jobCode || 'Job') + ': VND Cost = ' + Number(vndCost).toLocaleString('en-US'),
+          100,
+          false
+        );
+
+        return {
+          ok: true,
+          jobCode: jobCode || '',
+          cont20: 0,
+          cont40: 0,
+          sell: 0,
+          cost: vndCost,
+          costFound,
+          rawBoxInfo: '',
+          sellSource: '',
+          costSource
+        };
+      }
+
       updateHud('Đang đọc Container' + label + ': ' + (jobCode || '') + '...', 25, true);
 
       // Step A: Wait for Basic Registration box_info to render
@@ -3404,8 +3862,11 @@ const KML_LOADER_JS = `(() => {
         cont20: boxResult.cont20,
         cont40: boxResult.cont40,
         sell: vndSell,
+        cost: 0,
+        costFound: false,
         rawBoxInfo: boxResult.rawBoxInfo,
-        sellSource
+        sellSource,
+        costSource: ''
       };
     } catch (err) {
       return {
@@ -3414,24 +3875,146 @@ const KML_LOADER_JS = `(() => {
         cont20: 0,
         cont40: 0,
         sell: 0,
+        cost: 0,
+        costFound: false,
         error: err && err.message ? err.message : String(err)
       };
     }
   }
 
+  // ==================== QUERY FIELD COMBOBOX HELPER ====================
+  function getComboDisplayValue(comboEl) {
+    if (!comboEl) return '';
+    if (comboEl.tagName === 'SELECT') {
+      const opt = comboEl.options && comboEl.selectedIndex >= 0 ? comboEl.options[comboEl.selectedIndex] : null;
+      return normalizeText((opt && opt.text) || comboEl.value);
+    }
+    const txtInp = comboEl.querySelector('input.textbox-text, input:not([type="hidden"])');
+    return normalizeText((txtInp && txtInp.value) || comboEl.innerText || '');
+  }
+
+  function findQueryFieldCombo(qContainer, fourInOneInput) {
+    // Find visible EasyUI .combo wrappers (or native <select>) inside the Query popup below the 4合1搜索 row
+    const combos = Array.from(qContainer.querySelectorAll('.combo, select')).filter((el) => {
+      if (!isVisible(el)) return false;
+      if (el.tagName === 'SELECT' && el.classList.contains('combo-f') && el.nextElementSibling && el.nextElementSibling.classList.contains('combo')) {
+        return false;
+      }
+      return true;
+    });
+    if (combos.length === 0) return null;
+
+    // 1) Prefer combos on the same horizontal row as the "like" / "=" operator combo, picking the leftmost one (left of "like")
+    const opCombo = combos.find((c) => {
+      const v = getComboDisplayValue(c);
+      return v === 'like' || v === '=' || v === 'equal' || v === 'in' || v === 'not like';
+    });
+    if (opCombo) {
+      const opRect = opCombo.getBoundingClientRect();
+      const leftOfOp = combos.filter((c) => {
+        if (c === opCombo) return false;
+        const r = c.getBoundingClientRect();
+        return Math.abs(r.top - opRect.top) <= 28 && r.left < opRect.left;
+      });
+      leftOfOp.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+      if (leftOfOp.length > 0) return leftOfOp[0];
+    }
+
+    // 2) Fallback: leftmost combo positioned below 4合1搜索 input
+    let filtered = combos;
+    if (fourInOneInput) {
+      const fRect = fourInOneInput.getBoundingClientRect();
+      const below = combos.filter((c) => c.getBoundingClientRect().top > fRect.bottom - 4);
+      if (below.length > 0) filtered = below;
+    }
+    filtered.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top || a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    return filtered[0] || null;
+  }
+
+  async function selectQueryFieldCombobox(qDoc, fieldCombo, targetField) {
+    if (!fieldCombo) return false;
+    const targetTexts =
+      targetField === 'consol_no'
+        ? ['consol_no', 'consol no']
+        : ['booking no', 'booking_no'];
+
+    const matchesTarget = (val) => {
+      const nv = normalizeText(val);
+      return targetTexts.some((t) => nv === t);
+    };
+
+    if (matchesTarget(getComboDisplayValue(fieldCombo))) {
+      return true;
+    }
+
+    // Tier 1: Switch via MAIN-world jQuery EasyUI combobox API
+    const comboId = 'cb_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    fieldCombo.setAttribute('data-kb-kml-combo', comboId);
+    try {
+      await new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          { type: 'KML_SELECT_COMBO_MAIN_WORLD', comboId, targetTexts },
+          (res) => resolve(res || { ok: false })
+        );
+      });
+    } catch {}
+    await sleep(220);
+
+    if (matchesTarget(getComboDisplayValue(fieldCombo))) {
+      return true;
+    }
+
+    // Tier 2: Open EasyUI dropdown via .combo-arrow and click the visible .combobox-item
+    const arrow = fieldCombo.querySelector('.combo-arrow, .textbox-icon') || fieldCombo;
+    clickEl(arrow, false);
+    await sleep(320);
+
+    const docsToCheck = [qDoc, ...getAllDocs().filter((d) => d !== qDoc)];
+    for (let attempt = 0; attempt < 5; attempt++) {
+      for (const d of docsToCheck) {
+        const items = Array.from(d.querySelectorAll('.combobox-item, .combo-panel div, .combo-p div')).filter((el) => {
+          if (!isVisible(el)) return false;
+          if (el.children.length > 0) return false;
+          const t = normalizeText(el.innerText || el.textContent);
+          return targetTexts.includes(t);
+        });
+        if (items.length > 0) {
+          const item = items[0];
+          try {
+            item.scrollIntoView({ behavior: 'instant', block: 'nearest' });
+          } catch {}
+          clickEl(item, false);
+          await sleep(260);
+          if (matchesTarget(getComboDisplayValue(fieldCombo))) {
+            return true;
+          }
+        }
+      }
+      await sleep(200);
+    }
+
+    return matchesTarget(getComboDisplayValue(fieldCombo));
+  }
+
   // ==================== MAIN KML LOAD WORKFLOW ====================
-  async function runKmlSearchWorkflow(bookingNo) {
+  async function runKmlSearchWorkflow(bookingNo, options = {}) {
     if (isRunning) {
       return { ok: false, error: 'Đang thực hiện tải dữ liệu KML, vui lòng chờ hoàn tất.' };
     }
     isRunning = true;
+    const searchField = options && options.searchField === 'consol_no' ? 'consol_no' : 'booking';
     const booking = String(bookingNo || '').trim();
+    const consolQuery = String((options && options.consol) || '').trim();
+    const searchValue = String(
+      (options && options.searchValue) || (searchField === 'consol_no' ? consolQuery : booking) || booking || consolQuery
+    ).trim();
+    const displayLabel = searchField === 'consol_no' ? 'Consol ' + searchValue : 'Booking ' + searchValue;
 
     try {
       if (isLoginPage()) {
         return {
           ok: false,
-          error: 'Tab System KML chưa đăng nhập. Vui lòng đăng nhập http://kml.kimberryline.com/desktop/index trước rồi bấm Load lại.'
+          error: 'Tab System KML chưa đăng nhập. Vui lòng đăng nhập http://kml.kimberryline.com/desktop/index trước rồi bấm lại.'
         };
       }
 
@@ -3492,14 +4075,17 @@ const KML_LOADER_JS = `(() => {
         return { ok: false, error: 'Không tìm thấy bảng Query (Search) trong Shipment trên KML.' };
       }
 
-      // Step 3: Fill Booking No into Query popup & click Search
-      updateHud('Đang tìm Booking: ' + booking + '...', 48, true);
+      // Step 3: Select search field (BOOKING NO or consol_no), fill value & click Search
+      updateHud('Đang tìm ' + displayLabel + '...', 48, true);
       const qContainer = queryInfo.container;
       const qDoc = queryInfo.doc;
 
-      const allTextInputs = Array.from(
-        qContainer.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"])')
-      ).filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
+      const getVisibleTextInputs = () =>
+        Array.from(
+          qContainer.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"])')
+        ).filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
+
+      let allTextInputs = getVisibleTextInputs();
 
       // Identify "4合1搜索" input (top row: placeholder bkg NO/MBL NO... OR on same row as "4合1搜索" text)
       let fourInOneInput = allTextInputs.find((inp) => {
@@ -3521,19 +4107,49 @@ const KML_LOADER_JS = `(() => {
         }
       }
 
+      // Switch field dropdown (BOOKING NO <-> consol_no)
+      const fieldCombo = findQueryFieldCombo(qContainer, fourInOneInput);
+      if (fieldCombo) {
+        updateHud(
+          searchField === 'consol_no'
+            ? 'Đang chuyển ô tìm kiếm sang consol_no...'
+            : 'Đang chọn ô tìm kiếm BOOKING NO...',
+          42,
+          true
+        );
+        const switched = await selectQueryFieldCombobox(qDoc, fieldCombo, searchField);
+        if (searchField === 'consol_no' && !switched) {
+          updateHud('Không chuyển được ô tìm kiếm sang consol_no.', 100, false);
+          return {
+            ok: false,
+            error: 'Không chuyển được ô BOOKING NO sang consol_no trong hộp thoại Query trên KML.'
+          };
+        }
+        await sleep(180);
+      } else if (searchField === 'consol_no') {
+        updateHud('Không tìm thấy ô chọn trường tìm kiếm (BOOKING NO / consol_no).', 100, false);
+        return {
+          ok: false,
+          error: 'Không tìm thấy ô chọn trường tìm kiếm (BOOKING NO -> consol_no) trong hộp thoại Query trên KML.'
+        };
+      }
+
+      // Re-query inputs after dropdown selection
+      allTextInputs = getVisibleTextInputs();
+
       const isDropdownInput = (inp) => {
         if (inp.closest('.combo')) return true;
         const v = normalizeText(inp.value);
-        return v === 'booking no' || v === 'like' || v === '=' || v === 'equal';
+        return v === 'booking no' || v === 'consol_no' || v === 'like' || v === '=' || v === 'equal';
       };
 
       // Candidate non-dropdown inputs excluding "4合1搜索"
       const nonComboInputs = allTextInputs.filter((inp) => inp !== fourInOneInput && !isDropdownInput(inp));
 
-      // Identify "BOOKING NO | like | <input>" row input via 3 robust locators
-      let bookingRowInput = null;
+      // Identify "<field> | like | <input>" row input via 3 robust locators
+      let queryRowInput = null;
 
-      // Locator A: Same horizontal row & to the right of "BOOKING NO" or "like" dropdown
+      // Locator A: Same horizontal row & to the right of "like" / "consol_no" / "BOOKING NO" dropdown
       const rowAnchor = Array.from(qContainer.querySelectorAll('input, select, span, div, td')).find((el) => {
         if (!isVisible(el)) return false;
         let val = '';
@@ -3545,7 +4161,7 @@ const KML_LOADER_JS = `(() => {
         } else if (el.children.length === 0) {
           val = normalizeText(el.innerText || el.textContent);
         }
-        return val === 'booking no' || val === 'like';
+        return val === 'like' || val === 'consol_no' || val === 'booking no';
       });
       if (rowAnchor) {
         const aRect = rowAnchor.getBoundingClientRect();
@@ -3554,11 +4170,11 @@ const KML_LOADER_JS = `(() => {
           return Math.abs(r.top - aRect.top) <= 28 && r.left > aRect.left;
         });
         sameRow.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-        if (sameRow.length > 0) bookingRowInput = sameRow[0];
+        if (sameRow.length > 0) queryRowInput = sameRow[0];
       }
 
-      // Locator B: Immediately to the left of the "+" button on the BOOKING NO search row
-      if (!bookingRowInput) {
+      // Locator B: Immediately to the left of the "+" button on the search row
+      if (!queryRowInput) {
         const plusBtn = Array.from(qContainer.querySelectorAll('button, input[type="button"], a, span')).find((el) => {
           if (!isVisible(el)) return false;
           const t = el.tagName === 'INPUT' ? normalizeText(el.value) : normalizeText(el.innerText || el.textContent);
@@ -3571,19 +4187,19 @@ const KML_LOADER_JS = `(() => {
             return Math.abs(r.top - pRect.top) <= 28 && r.left < pRect.left;
           });
           leftOfPlus.sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left);
-          if (leftOfPlus.length > 0) bookingRowInput = leftOfPlus[0];
+          if (leftOfPlus.length > 0) queryRowInput = leftOfPlus[0];
         }
       }
 
       // Locator C: First visible non-dropdown input positioned BELOW the 4合1搜索 input
-      if (!bookingRowInput && fourInOneInput && nonComboInputs.length > 0) {
+      if (!queryRowInput && fourInOneInput && nonComboInputs.length > 0) {
         const fRect = fourInOneInput.getBoundingClientRect();
         const below = nonComboInputs.filter((inp) => inp.getBoundingClientRect().top > fRect.bottom - 4);
         below.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top || a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-        if (below.length > 0) bookingRowInput = below[0];
+        if (below.length > 0) queryRowInput = below[0];
       }
 
-      // Find clickable "search" buttons inside Query popup (exclude plain text label "search" on left of BOOKING NO)
+      // Find clickable "search" buttons inside Query popup (exclude plain text label "search" on left of field dropdown)
       const clickableBtns = Array.from(
         qContainer.querySelectorAll('button, input[type="button"], input[type="submit"], a.l-btn, a.easyui-linkbutton, a')
       ).filter(isVisible);
@@ -3602,10 +4218,10 @@ const KML_LOADER_JS = `(() => {
       const prevRowSignature = getMainShipmentRows(gridDoc).map((r) => r.innerText).join('|');
 
       let clickedSearchBtn = null;
-      if (bookingRowInput) {
+      if (queryRowInput) {
         if (fourInOneInput) setInputValue(fourInOneInput, '');
-        setInputValue(bookingRowInput, booking);
-        bookingRowInput.dispatchEvent(new Event('blur', { bubbles: true }));
+        setInputValue(queryRowInput, searchValue);
+        queryRowInput.dispatchEvent(new Event('blur', { bubbles: true }));
         await sleep(200);
 
         // Pick the big bottom "search" button (same row & to the left of "reset", else widest/lowest search button)
@@ -3622,15 +4238,15 @@ const KML_LOADER_JS = `(() => {
           );
           clickedSearchBtn = sortedBottom[0];
         }
-      } else if (fourInOneInput) {
-        setInputValue(fourInOneInput, booking);
+      } else if (searchField !== 'consol_no' && fourInOneInput) {
+        setInputValue(fourInOneInput, searchValue);
         await sleep(180);
         const fRect = fourInOneInput.getBoundingClientRect();
         clickedSearchBtn =
           searchBtns.find((b) => Math.abs(b.getBoundingClientRect().top - fRect.top) <= 24) ||
           searchBtns[0];
       } else if (allTextInputs.length > 0) {
-        setInputValue(allTextInputs[0], booking);
+        setInputValue(allTextInputs[0], searchValue);
         await sleep(180);
         clickedSearchBtn = searchBtns[searchBtns.length - 1] || searchBtns[0];
       }
@@ -3664,8 +4280,8 @@ const KML_LOADER_JS = `(() => {
       gridDoc = findShipmentGridDoc() || gridDoc;
       const resultRows = getMainShipmentRows(gridDoc);
       if (resultRows.length === 0) {
-        updateHud('Không tìm thấy Booking ' + booking + ' trên KML.', 100, false);
-        return { ok: false, error: 'Không tìm thấy dữ liệu cho Booking "' + booking + '" trên System KML.' };
+        updateHud('Không tìm thấy ' + displayLabel + ' trên KML.', 100, false);
+        return { ok: false, error: 'Không tìm thấy dữ liệu cho ' + displayLabel + ' trên System KML.' };
       }
 
       // Step 4: Click the "+" expand button on the first result row
@@ -3673,7 +4289,7 @@ const KML_LOADER_JS = `(() => {
       const expander = findFirstExpander(gridDoc);
       if (!expander) {
         updateHud('Không tìm thấy nút dấu + mở chi tiết.', 100, false);
-        return { ok: false, error: 'Tìm thấy Booking trên KML nhưng không thấy nút dấu (+) để mở chi tiết.' };
+        return { ok: false, error: 'Tìm thấy ' + displayLabel + ' trên KML nhưng không thấy nút dấu (+) để mở chi tiết.' };
       }
 
       const alreadyExpanded = expander.classList.contains('datagrid-row-collapse');
@@ -3685,7 +4301,7 @@ const KML_LOADER_JS = `(() => {
       let extracted = null;
       for (let i = 0; i < 28; i++) {
         await sleep(380);
-        extracted = extractSubgridData(gridDoc, booking);
+        extracted = extractSubgridData(gridDoc, booking || searchValue);
         if (extracted && (extracted.jobCodes.length > 0 || extracted.consol)) {
           break;
         }
@@ -3701,14 +4317,14 @@ const KML_LOADER_JS = `(() => {
       }
 
       updateHud(
-        'Đã lấy Consol ' + (extracted.consol || '-') + ' & ' + extracted.jobCodes.length + ' Job Code! Đang mở chi tiết từng Job...',
+        'Đã lấy Consol ' + (extracted.consol || consolQuery || '-') + ' & ' + extracted.jobCodes.length + ' Job Code! Đang mở chi tiết từng Job...',
         20,
         true
       );
 
       return {
         ok: true,
-        consol: extracted.consol,
+        consol: extracted.consol || consolQuery || '',
         jobCodes: extracted.jobCodes,
         items: extracted.items || []
       };
@@ -3724,12 +4340,17 @@ const KML_LOADER_JS = `(() => {
     if (!message || !message.type) return;
 
     if (message.type === 'KML_EXECUTE_SEARCH') {
-      runKmlSearchWorkflow(message.booking).then(sendResponse);
+      runKmlSearchWorkflow(message.booking, {
+        searchField: message.searchField,
+        consol: message.consol,
+        searchValue: message.searchValue,
+        mode: message.mode
+      }).then(sendResponse);
       return true;
     }
 
     if (message.type === 'KML_SCRAPE_JOB_DETAIL') {
-      runScrapeJobDetailWorkflow(message.jobCode, message.index, message.total).then(sendResponse);
+      runScrapeJobDetailWorkflow(message.jobCode, message.index, message.total, message.mode).then(sendResponse);
       return true;
     }
 
@@ -3820,7 +4441,7 @@ const POPUP_HTML = `<!doctype html>
   </head>
   <body>
     <div class="title">Kimberry AMIS & KML v${AMIS_EXTENSION_VERSION}</div>
-    <div class="desc">Hỗ trợ tự động điền <b>MISA AMIS</b> (Debit Note) và tự động tải <b>Consol / Job Code / Container / VND Sell (Billing POD)</b> từ System KML (Thanh toán).</div>
+    <div class="desc">Hỗ trợ tự động điền <b>MISA AMIS</b> (Debit Note), tải <b>Consol / Job Code / Container / VND Sell</b> (Thanh toán) và tự động <b>Upload Cost (VND Cost từ Billing POD)</b> theo Consol trên trang Booking.</div>
     <div class="card" id="last-info">Đang kiểm tra dữ liệu gần nhất...</div>
     <button id="replay-btn" disabled>Điền lại phiếu gần nhất vào AMIS</button>
     <div class="status" id="status"></div>
@@ -3872,6 +4493,7 @@ Bước 5: Tải lại (F5) tab Kimberry, tab MISA AMIS (https://actapp.misa.vn/
 Tính năng:
 1. Tự động nhập Chứng từ bán hàng MISA AMIS từ trang Debit Note.
 2. Tự động tải Consol (KML00...), danh sách Job Code (từ hàng cuối đến hàng đầu), số Container (20'/40' từ box_info) và VND Sell (từ Billing POD) trên System KML vào form "Nhập Job từ Thanh toán".
+3. Tự động Upload Cost từ System KML (tìm theo consol_no -> mở từng Job -> Billing POD -> lấy VND cost) và cập nhật trực tiếp Cost + Profit cho các Job trong chi tiết Booking.
 `;
 
 export async function downloadAmisExtensionZip(): Promise<void> {

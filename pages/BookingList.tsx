@@ -12,7 +12,7 @@ import { useNotification } from '../contexts/NotificationContext';
 
 interface BookingListProps {
   jobs: JobData[];
-  onEditJob: (job: JobData) => void;
+  onEditJob: (job: JobData | JobData[]) => void;
   initialBookingId?: string | null;
   onClearTargetBooking?: () => void;
   customers: Customer[];
@@ -405,6 +405,29 @@ export const BookingList: React.FC<BookingListProps> = ({
       setIsJobModalOpen(false);
   };
 
+  const handleBatchUpdateJobs = (updatedJobs: JobData[]) => {
+      if (!updatedJobs || updatedJobs.length === 0) return;
+
+      // 1. Update Global State & Trigger Server Persistence
+      onEditJob(updatedJobs);
+
+      // 2. Immediately reflect updated Job Cost & Profit in open BookingDetailModal
+      const updatedMap = new Map(updatedJobs.map(j => [j.id, j]));
+      setSelectedBooking(prev => {
+          if (!prev) return null;
+          const nextJobs = prev.jobs.map(j => updatedMap.get(j.id) || j);
+          return {
+              ...prev,
+              jobs: nextJobs,
+              totalSell: nextJobs.reduce((s, j) => s + j.sell, 0),
+              totalCost: nextJobs.reduce((s, j) => s + j.cost, 0),
+              totalProfit: nextJobs.reduce((s, j) => s + j.profit, 0),
+              totalCont20: nextJobs.reduce((s, j) => s + j.cont20, 0),
+              totalCont40: nextJobs.reduce((s, j) => s + j.cont40, 0),
+          };
+      });
+  };
+
   const formatCurrency = (val: number) => 
     new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 0 }).format(val);
 
@@ -726,6 +749,7 @@ export const BookingList: React.FC<BookingListProps> = ({
             onClose={() => setSelectedBooking(null)} 
             onSave={handleSaveDetails} 
             onViewJob={handleViewJob} 
+            onBatchUpdateJobs={handleBatchUpdateJobs}
             onViewPayment={(docNo, type) => {
                 setTargetBookingForPayment(selectedBooking);
                 setPaymentType(type as any);
