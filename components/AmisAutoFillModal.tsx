@@ -121,6 +121,13 @@ export const AmisAutoFillModal: React.FC<AmisAutoFillModalProps> = ({
     return list;
   }, [vessel, pol, pod]);
 
+  const hasBothContTypes = useMemo(() => {
+    const units = rows.map((r) => String(r.unit || '').trim().toLowerCase());
+    const has20 = units.some((u) => u.includes('cont') && u.includes('20'));
+    const has40 = units.some((u) => u.includes('cont') && u.includes('40'));
+    return has20 && has40;
+  }, [rows]);
+
   const handleCustomerCodeChange = (val: string) => {
     setCustomerCode(val);
     const matched = customers.find(
@@ -206,6 +213,7 @@ export const AmisAutoFillModal: React.FC<AmisAutoFillModalProps> = ({
       expectedTotal,
       autoClickAdd,
       clearExistingRows,
+      fillContainerUnit: hasBothContTypes,
     };
 
     let settled = false;
@@ -388,7 +396,7 @@ export const AmisAutoFillModal: React.FC<AmisAutoFillModalProps> = ({
                       Đã có bản cập nhật Extension v{AMIS_EXTENSION_VERSION} (đang dùng v{extensionVersion})
                     </p>
                     <p className="text-blue-800/90">
-                      Bản mới hỗ trợ <strong>Load dữ liệu KML</strong> đầy đủ (Consol, Job Code, Container 20&apos;/40&apos; và VND Sell từ Billing POD). Tải lại ZIP giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions.
+                      Bản mới hỗ trợ tự điền rõ ĐVT <strong>Cont 20&apos; / Cont 40&apos;</strong> khi bảng có 2 loại cont, cùng <strong>Upload Cost (Booking)</strong> và <strong>Load KML</strong>. Tải lại ZIP giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions.
                     </p>
                   </div>
                   <button
@@ -539,6 +547,7 @@ export const AmisAutoFillModal: React.FC<AmisAutoFillModalProps> = ({
                       <tr>
                         <th className="px-2.5 py-2 w-8">#</th>
                         <th className="px-2.5 py-2">Mã hàng / Ghi chú</th>
+                        <th className="px-2.5 py-2 text-center">ĐVT</th>
                         <th className="px-2.5 py-2 text-center">SL</th>
                         <th className="px-2.5 py-2 text-right">Đơn giá</th>
                         <th className="px-2.5 py-2 text-center">% GTGT</th>
@@ -549,7 +558,7 @@ export const AmisAutoFillModal: React.FC<AmisAutoFillModalProps> = ({
                       {includeTopNote && billCode.trim() && (
                         <tr className="bg-amber-50/50 italic text-slate-700">
                           <td className="px-2.5 py-1.5 text-slate-400">–</td>
-                          <td className="px-2.5 py-1.5 font-medium" colSpan={5}>
+                          <td className="px-2.5 py-1.5 font-medium" colSpan={6}>
                             B/L: {billCode.trim()}
                           </td>
                         </tr>
@@ -558,6 +567,9 @@ export const AmisAutoFillModal: React.FC<AmisAutoFillModalProps> = ({
                         <tr key={r.id}>
                           <td className="px-2.5 py-1.5 text-slate-500">{idx + 1}</td>
                           <td className="px-2.5 py-1.5 font-semibold text-slate-800">{r.fee}</td>
+                          <td className={`px-2.5 py-1.5 text-center ${hasBothContTypes && /cont\s*(20|40)/i.test(r.unit) ? 'font-bold text-emerald-700' : 'text-slate-600'}`}>
+                            {r.unit}
+                          </td>
                           <td className="px-2.5 py-1.5 text-center">{r.quantity}</td>
                           <td className="px-2.5 py-1.5 text-right font-mono">
                             {r.price.toLocaleString('vi-VN')}
@@ -572,7 +584,7 @@ export const AmisAutoFillModal: React.FC<AmisAutoFillModalProps> = ({
                         bottomNotesList.map((note, idx) => (
                           <tr key={`bn-${idx}`} className="bg-amber-50/50 italic text-slate-700">
                             <td className="px-2.5 py-1.5 text-slate-400">–</td>
-                            <td className="px-2.5 py-1.5" colSpan={5}>
+                            <td className="px-2.5 py-1.5" colSpan={6}>
                               {note}
                             </td>
                           </tr>

@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.6.6';
+export const AMIS_EXTENSION_VERSION = '1.6.7';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 
@@ -28,6 +28,7 @@ export interface AmisVoucherPayload {
   expectedTotal: number;
   autoClickAdd: boolean;
   clearExistingRows: boolean;
+  fillContainerUnit?: boolean;
 }
 
 const MANIFEST_JSON = `{
@@ -1617,6 +1618,22 @@ const AMIS_FILLER_JS = `(() => {
     return false;
   }
 
+  async function selectUnitFromCombobox(inputEl, unitText) {
+    if (!inputEl || !unitText) return false;
+    const raw = String(unitText).trim();
+    if (!raw) return false;
+
+    const okExact = await selectFromCombobox(inputEl, raw, 420);
+    if (okExact) return true;
+
+    // Fallback: try without apostrophe (e.g. "Cont 20'" -> "Cont 20") if AMIS unit list omits it
+    const alt = raw.replace(/['\\u2032]/g, '').trim();
+    if (alt && alt !== raw) {
+      return await selectFromCombobox(inputEl, alt, 420);
+    }
+    return false;
+  }
+
   async function selectOrCreateProject(row, colIndex, headerTh, projectCode, projectName, totalText) {
     if (!projectCode) return false;
     const inputEl = await activateCellInput(row, colIndex, headerTh);
@@ -2285,6 +2302,19 @@ const AMIS_FILLER_JS = `(() => {
 
       // Step 7: Fill each fee row (never pressing Enter/Tab so AMIS never spawns extra/duplicate rows)
       const items = Array.isArray(payload.items) ? payload.items : [];
+      const detectedHasCont20 = items.some((it) => {
+        const u = normalizeText(it && it.unit);
+        return u.includes('cont') && u.includes('20');
+      });
+      const detectedHasCont40 = items.some((it) => {
+        const u = normalizeText(it && it.unit);
+        return u.includes('cont') && u.includes('40');
+      });
+      const shouldFillContainerUnit =
+        payload.fillContainerUnit !== undefined
+          ? Boolean(payload.fillContainerUnit)
+          : detectedHasCont20 && detectedHasCont40;
+
       for (let i = 0; i < items.length; i++) {
         if (stopRequested) return;
         const item = items[i];
@@ -2323,6 +2353,20 @@ const AMIS_FILLER_JS = `(() => {
         if (codeInput) {
           await selectFromCombobox(codeInput, item.itemCode, 550);
           await sleep(500);
+        }
+        if (stopRequested) return;
+
+        // 7a-2. ĐVT: chỉ nhập rõ từng loại (Cont 20' / Cont 40') khi bảng có đủ cả 2 loại cont;
+        // nếu chỉ có 1 loại "Cont" thì giữ nguyên ĐVT mặc định của AMIS như code cũ.
+        if (shouldFillContainerUnit && item.unit && colMap.unit !== undefined) {
+          const unitNorm = normalizeText(item.unit);
+          if (unitNorm.includes('cont') && (unitNorm.includes('20') || unitNorm.includes('40'))) {
+            const unitInput = await activateCellInput(row, colMap.unit, colMap.ths?.unit);
+            if (unitInput) {
+              await selectUnitFromCombobox(unitInput, item.unit);
+              await sleep(220);
+            }
+          }
         }
         if (stopRequested) return;
 
