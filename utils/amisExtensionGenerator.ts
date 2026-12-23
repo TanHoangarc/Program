@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.6.8';
+export const AMIS_EXTENSION_VERSION = '1.6.9';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 export const UVN_DESKTOP_URL = 'http://uvn.longmerchant-in.com/desktop';
@@ -4879,6 +4879,20 @@ const UVN_LOADER_JS = `(() => {
     const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
     if (setter) setter.call(input, value);
     else input.value = value;
+
+    // Sync EasyUI textbox hidden value & backing .textbox-f element if wrapped in .textbox
+    const tbWrap = typeof input.closest === 'function' ? input.closest('.textbox') : null;
+    if (tbWrap) {
+      const hiddenVal = tbWrap.querySelector('input.textbox-value');
+      if (hiddenVal && hiddenVal !== input) {
+        hiddenVal.value = value;
+      }
+      const prevF = tbWrap.previousElementSibling;
+      if (prevF && prevF.tagName === 'INPUT' && prevF.classList.contains('textbox-f')) {
+        prevF.value = value;
+      }
+    }
+
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
     input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'a' }));
@@ -5193,18 +5207,35 @@ const UVN_LOADER_JS = `(() => {
 
   function findConditionRowControls(qContainer) {
     const allTextInputs = Array.from(
-      qContainer.querySelectorAll('input[type="text"], input:not([type])')
+      qContainer.querySelectorAll(
+        'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"])'
+      )
     ).filter((inp) => {
       if (!isVisible(inp)) return false;
       if (inp.disabled || inp.readOnly) return false;
-      if (inp.closest('.combo, .textbox')) return false;
+      // Only exclude EasyUI .combo dropdowns (do NOT exclude .textbox, because EasyUI text inputs are wrapped in .textbox!)
+      if (inp.closest('.combo')) return false;
       return true;
     });
 
-    const fourInOneInput = allTextInputs.find((inp) => {
+    let fourInOneInput = allTextInputs.find((inp) => {
       const ph = normalizeText(inp.getAttribute('placeholder'));
       return ph.includes('bkg') || ph.includes('mbl') || ph.includes('container') || ph.includes('ref');
     });
+    if (!fourInOneInput) {
+      const allInOneLbl = Array.from(qContainer.querySelectorAll('span, label, td, div')).find((el) => {
+        if (!isVisible(el)) return false;
+        const t = normalizeText(el.innerText || el.textContent);
+        return t === 'all in one box:' || t === 'all in one box';
+      });
+      if (allInOneLbl) {
+        const lr = allInOneLbl.getBoundingClientRect();
+        fourInOneInput = allTextInputs.find((inp) => {
+          const ir = inp.getBoundingClientRect();
+          return Math.abs(ir.top - lr.top) <= 24 && ir.left >= lr.left;
+        });
+      }
+    }
 
     const allCombos = Array.from(qContainer.querySelectorAll('.combo, select')).filter((el) =>
       isVisible(el)
