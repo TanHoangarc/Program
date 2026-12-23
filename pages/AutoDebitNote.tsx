@@ -243,6 +243,12 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
     const c40 = Number(cont40) || 0;
     const vatRate = Number(vat);
 
+    const effectiveYear = Number(matchedJob?.year || selectedYear || currentYear);
+    const effectiveMonth = Number(matchedJob?.month || selectedMonth || currentMonth);
+    const isHcmAug2026OrLater =
+      transit === "HCM" && (effectiveYear > 2026 || (effectiveYear === 2026 && effectiveMonth >= 8));
+    const isHcmJan2027OrLater = transit === "HCM" && effectiveYear >= 2027;
+
     const result: any[] = [];
 
     const getPrice = (key: string, defaultPrice: number) => {
@@ -251,7 +257,7 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
         : defaultPrice;
     };
 
-    // DO is shared
+    // DO is shared (1,150,000 net -> 1,242,000 incl. 8% VAT)
     const doKey = "DO phí_Bộ";
     const doPrice = getPrice(doKey, 1150000);
     result.push({
@@ -266,10 +272,14 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
     });
 
     if (c20 > 0) {
-      const thc = 3700000;
-      const cln = 400000;
-      const emc = 770000;
-      const cic = dgCic ? 0 : (transit === "HCM" ? 1300000 : 3300000);
+      const thc = isHcmJan2027OrLater ? 4050000 : 3700000; // From 01/2027 HCM: 4,050,000 net (4,374,000 incl. 8% VAT)
+      const cln = 400000;  // 432,000 incl. 8% VAT
+      const emc = 770000;  // 831,600 incl. 8% VAT
+      const cic = dgCic
+        ? 0
+        : transit === "HCM"
+          ? (isHcmAug2026OrLater ? 1960000 : 1300000) // From 08/2026: 1,960,000 net (2,116,800 incl. 8% VAT)
+          : 3300000;
 
       const unit = c20 > 0 && c40 > 0 ? "Cont 20'" : "Cont";
 
@@ -301,10 +311,14 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
     }
 
     if (c40 > 0) {
-      const thc = 5500000;
-      const cln = 520000;
-      const emc = 1150000;
-      const cic = dgCic ? 0 : (transit === "HCM" ? 2600000 : 6600000);
+      const thc = isHcmJan2027OrLater ? 6020000 : 5500000; // From 01/2027 HCM: 6,020,000 net (6,501,600 incl. 8% VAT)
+      const cln = 520000;  // 561,600 incl. 8% VAT
+      const emc = 1150000; // 1,242,000 incl. 8% VAT
+      const cic = dgCic
+        ? 0
+        : transit === "HCM"
+          ? (isHcmAug2026OrLater ? 3920000 : 2600000) // From 08/2026: 3,920,000 net (4,233,600 incl. 8% VAT)
+          : 6600000;
 
       const unit = c20 > 0 && c40 > 0 ? "Cont 40'" : "Cont";
 
@@ -344,6 +358,11 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
     vat,
     transit,
     job,
+    matchedJob,
+    selectedYear,
+    selectedMonth,
+    currentYear,
+    currentMonth,
     priceOverrides,
     deletedRowIds,
     ppCic,
