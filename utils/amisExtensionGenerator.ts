@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.6.9';
+export const AMIS_EXTENSION_VERSION = '1.7.0';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 export const UVN_DESKTOP_URL = 'http://uvn.longmerchant-in.com/desktop';
@@ -855,11 +855,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             : 'Đang tìm Booking ' + searchValue + ' trong mục Shipment trên System KML...'
         );
 
-        const searchResult = await sendKmlMessage(
+        let activeBooking = booking;
+        let searchResult = await sendKmlMessage(
           targetTab.id,
           {
             type: 'KML_EXECUTE_SEARCH',
-            booking,
+            booking: activeBooking,
             consol: consolQuery,
             searchField,
             searchValue,
@@ -867,6 +868,119 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           },
           5
         );
+
+        // Fallback: if searching BOOKING NO returned 0 rows, try 4合1搜索 to resolve the real Booking No
+        if (
+          searchResult &&
+          !searchResult.ok &&
+          searchField === 'booking' &&
+          searchResult.canFallbackFourInOne
+        ) {
+          notifyProgress(
+            'Không thấy ' + activeBooking + ' theo BOOKING NO — đang tra cứu ô 4合1搜索 để lấy Booking đúng...'
+          );
+
+          const before4in1Tabs = await chrome.tabs.query({
+            url: ['http://kml.kimberryline.com/*', 'https://kml.kimberryline.com/*']
+          });
+          const before4in1Ids = new Set(before4in1Tabs.map((t) => t.id));
+
+          const trig = await sendKmlMessage(
+            targetTab.id,
+            {
+              type: 'KML_TRIGGER_FOUR_IN_ONE',
+              booking: activeBooking
+            },
+            4
+          );
+
+          let resolvedBooking = '';
+          if (trig && trig.ok) {
+            for (let tick = 0; tick < 26; tick++) {
+              // Path A: 4合1搜索 opened a new browser tab
+              const curKmlTabs = await chrome.tabs.query({
+                url: ['http://kml.kimberryline.com/*', 'https://kml.kimberryline.com/*']
+              });
+              const fourTab = curKmlTabs.find(
+                (t) => t.id !== undefined && !before4in1Ids.has(t.id)
+              );
+              if (fourTab && fourTab.id !== undefined) {
+                try {
+                  await waitForTabComplete(fourTab.id, 18000);
+                  const scraped4 = await sendKmlMessage(
+                    fourTab.id,
+                    {
+                      type: 'KML_SCRAPE_FOUR_IN_ONE_BOOKING',
+                      query: activeBooking,
+                      waitForResults: true
+                    },
+                    6
+                  );
+                  if (scraped4 && scraped4.ok && scraped4.bookingNo) {
+                    resolvedBooking = String(scraped4.bookingNo).trim();
+                  }
+                } finally {
+                  if (fourTab.id !== targetTab.id) {
+                    await chrome.tabs.remove(fourTab.id).catch(() => {});
+                  }
+                  await chrome.tabs.update(targetTab.id, { active: true }).catch(() => {});
+                  await sleep(300);
+                }
+                break;
+              }
+
+              // Path B: 4合1搜索 opened a modal/iframe inside the current KML desktop tab
+              const inTab4 = await sendKmlMessage(
+                targetTab.id,
+                {
+                  type: 'KML_SCRAPE_FOUR_IN_ONE_BOOKING',
+                  query: activeBooking,
+                  waitForResults: false
+                },
+                1
+              );
+              if (inTab4 && inTab4.ok && inTab4.bookingNo) {
+                resolvedBooking = String(inTab4.bookingNo).trim();
+                break;
+              }
+
+              await sleep(380);
+            }
+          }
+
+          if (resolvedBooking) {
+            activeBooking = resolvedBooking;
+            notifyProgress(
+              'Đã tìm thấy Booking đúng từ 4合1搜索: ' +
+                resolvedBooking +
+                ' — đang nhập vào ô bên cạnh like và tìm lại...'
+            );
+            await chrome.tabs.update(targetTab.id, { active: true }).catch(() => {});
+            await sleep(300);
+
+            searchResult = await sendKmlMessage(
+              targetTab.id,
+              {
+                type: 'KML_EXECUTE_SEARCH',
+                booking: resolvedBooking,
+                consol: consolQuery,
+                searchField: 'booking',
+                searchValue: resolvedBooking,
+                mode,
+                isRetry: true
+              },
+              5
+            );
+          } else {
+            searchResult = {
+              ok: false,
+              error:
+                'Không tìm thấy Booking ' +
+                booking +
+                ' trên System KML (đã thử tra cứu thêm ở ô 4合1搜索 nhưng không có mã Booking tương ứng).'
+            };
+          }
+        }
 
         if (!searchResult) {
           await switchBackToKimberry();
@@ -4597,10 +4711,12 @@ const KML_LOADER_JS = `(() => {
 
       // Wait for loading mask to disappear and result row to appear
       let sawMaskOrChange = false;
+      let emptyAfterMaskTicks = 0;
       for (let i = 0; i < 32; i++) {
         gridDoc = findShipmentGridDoc() || gridDoc;
         if (isGridLoading(gridDoc)) {
           sawMaskOrChange = true;
+          emptyAfterMaskTicks = 0;
           await sleep(350);
           continue;
         }
@@ -4610,12 +4726,29 @@ const KML_LOADER_JS = `(() => {
         if (!qStillOpen && rows.length > 0 && (sawMaskOrChange || sig !== prevRowSignature || i >= 4)) {
           break;
         }
+        if (!qStillOpen && rows.length === 0) {
+          if (sawMaskOrChange) {
+            emptyAfterMaskTicks++;
+            if (emptyAfterMaskTicks >= 3) break;
+          } else if (i >= 7) {
+            break;
+          }
+        }
         await sleep(350);
       }
 
       gridDoc = findShipmentGridDoc() || gridDoc;
       const resultRows = getMainShipmentRows(gridDoc);
       if (resultRows.length === 0) {
+        if (searchField === 'booking' && !(options && options.isRetry)) {
+          updateHud('Không thấy ' + displayLabel + ' — chuyển sang tra cứu ô 4合1搜索...', 52, true);
+          return {
+            ok: false,
+            emptyResult: true,
+            canFallbackFourInOne: true,
+            error: 'Không tìm thấy dữ liệu cho ' + displayLabel + ' trên System KML.'
+          };
+        }
         updateHud('Không tìm thấy ' + displayLabel + ' trên KML.', 100, false);
         return { ok: false, error: 'Không tìm thấy dữ liệu cho ' + displayLabel + ' trên System KML.' };
       }
@@ -4672,6 +4805,246 @@ const KML_LOADER_JS = `(() => {
     }
   }
 
+  // ==================== 4合1搜索 FALLBACK HELPERS ====================
+  async function runTriggerFourInOneSearch(bookingQuery) {
+    const val = String(bookingQuery || '').trim();
+    if (!val) return { ok: false, error: 'Thiếu giá trị tra cứu 4合1搜索.' };
+
+    try {
+      let queryInfo = findQueryDialogInfo();
+      if (!queryInfo) {
+        const gridDoc = findShipmentGridDoc();
+        const searchBtn = findShipmentToolbarSearchBtn(gridDoc);
+        if (!searchBtn) {
+          return { ok: false, error: 'Không tìm thấy nút Search để mở lại hộp thoại Query.' };
+        }
+        clickEl(searchBtn, false);
+        for (let i = 0; i < 20; i++) {
+          await sleep(250);
+          queryInfo = findQueryDialogInfo();
+          if (queryInfo) break;
+        }
+      }
+
+      if (!queryInfo) {
+        return { ok: false, error: 'Không mở lại được hộp thoại Query để tra cứu 4合1搜索.' };
+      }
+
+      const qContainer = queryInfo.container;
+      const allInputs = Array.from(
+        qContainer.querySelectorAll(
+          'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"])'
+        )
+      ).filter((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly && !inp.closest('.combo'));
+
+      let fourInOneInput = allInputs.find((inp) => {
+        const ph = normalizeText(inp.getAttribute('placeholder'));
+        return ph.includes('bkg no') || ph.includes('mbl no') || ph.includes('container no') || ph.includes('ref no');
+      });
+      if (!fourInOneInput) {
+        const fourLabel = Array.from(qContainer.querySelectorAll('span, label, td, div')).find((el) => {
+          if (!isVisible(el)) return false;
+          const t = normalizeText(el.innerText || el.textContent);
+          return t === '4合1搜索:' || t === '4合1搜索' || t === 'all in one box:' || t === 'all in one box';
+        });
+        if (fourLabel) {
+          const flRect = fourLabel.getBoundingClientRect();
+          fourInOneInput = allInputs.find((inp) => {
+            const r = inp.getBoundingClientRect();
+            return Math.abs(r.top - flRect.top) <= 24 && r.left >= flRect.left;
+          });
+        }
+      }
+      if (!fourInOneInput && allInputs.length > 0) {
+        const sortedTop = [...allInputs].sort(
+          (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top
+        );
+        fourInOneInput = sortedTop[0];
+      }
+
+      if (!fourInOneInput) {
+        return { ok: false, error: 'Không tìm thấy ô nhập 4合1搜索 trong hộp thoại Query.' };
+      }
+
+      updateHud('Đang nhập ' + val + ' vào ô 4合1搜索 và bấm search...', 56, true);
+      setInputValue(fourInOneInput, val);
+      fourInOneInput.dispatchEvent(new Event('blur', { bubbles: true }));
+      await sleep(180);
+
+      const clickableBtns = Array.from(
+        qContainer.querySelectorAll('button, input[type="button"], input[type="submit"], a.l-btn, a')
+      ).filter((el) => isVisible(el));
+
+      const searchBtns = clickableBtns.filter((el) => {
+        const t = el.tagName === 'INPUT' ? normalizeText(el.value) : normalizeText(el.innerText || el.textContent);
+        return t === 'search';
+      });
+
+      const fRect = fourInOneInput.getBoundingClientRect();
+      let topSearchBtn = searchBtns.find((btn) => {
+        const br = btn.getBoundingClientRect();
+        return Math.abs(br.top - fRect.top) <= 26 && br.left >= fRect.right - 14;
+      });
+      if (!topSearchBtn && searchBtns.length > 0) {
+        const sortedTop = [...searchBtns].sort(
+          (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top
+        );
+        topSearchBtn = sortedTop[0];
+      }
+
+      if (!topSearchBtn) {
+        return { ok: false, error: 'Không tìm thấy nút search bên cạnh ô 4合1搜索.' };
+      }
+
+      clickEl(topSearchBtn, false);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  }
+
+  function extractFourInOneBookingOnce(queryValue) {
+    const qUpper = String(queryValue || '').trim().toUpperCase();
+    const docs = getAllDocs();
+
+    for (const d of docs) {
+      // Strategy 1: EasyUI datagrid with "shipment no" + "booking no" (+ "mbl no"/"sales"/"operator")
+      const dgViews = Array.from(d.querySelectorAll('.datagrid-view')).filter((v) => isVisible(v));
+      for (const view of dgViews) {
+        const hdrCells = Array.from(view.querySelectorAll('.datagrid-header td[field]'));
+        if (hdrCells.length < 2) continue;
+        const labels = hdrCells.map((td) => ({
+          field: String(td.getAttribute('field') || '').trim(),
+          label: normalizeText(td.innerText || td.textContent)
+        }));
+        const hasShipmentNo = labels.some((x) => x.label === 'shipment no' || x.label === 'shipment_no' || x.label === 'job no' || x.label === 'job_no');
+        const hasMblOrSales = labels.some((x) => x.label === 'mbl no' || x.label === 'mbl_no' || x.label === 'sales' || x.label === 'operator');
+        const bookingCol = labels.find(
+          (x) =>
+            x.label === 'booking no' ||
+            x.label === 'booking_no' ||
+            (x.label.includes('booking') && !x.label.includes('etd'))
+        );
+        if (!bookingCol || (!hasShipmentNo && !hasMblOrSales)) continue;
+
+        const mblCol = labels.find((x) => x.label === 'mbl no' || x.label === 'mbl_no' || x.label.includes('mbl'));
+        const rows = Array.from(view.querySelectorAll('.datagrid-body tr.datagrid-row')).filter((tr) => isVisible(tr));
+        if (rows.length === 0) continue;
+
+        let fallbackBooking = '';
+        for (const tr of rows) {
+          const bCell = tr.querySelector('td[field="' + bookingCol.field + '"]');
+          const bVal = String((bCell ? bCell.innerText || bCell.textContent : '') || '')
+            .replace(/[\\r\\n]+/g, ' ')
+            .trim();
+          if (!bVal) continue;
+          if (!fallbackBooking) fallbackBooking = bVal;
+
+          const mCell = mblCol ? tr.querySelector('td[field="' + mblCol.field + '"]') : null;
+          const mText = String((mCell ? mCell.innerText || mCell.textContent : '') || '').toUpperCase();
+          const rowText = String(tr.innerText || tr.textContent || '').toUpperCase();
+          if (qUpper && (mText.includes(qUpper) || rowText.includes(qUpper))) {
+            return { bookingNo: bVal, container: view.closest('.window, .panel-window') || null };
+          }
+        }
+        if (fallbackBooking) {
+          return { bookingNo: fallbackBooking, container: view.closest('.window, .panel-window') || null };
+        }
+      }
+
+      // Strategy 2: Plain HTML table with "shipment no" / "booking no" / "mbl no"
+      const tables = Array.from(d.querySelectorAll('table')).filter((t) => isVisible(t) && !t.closest('.datagrid-view'));
+      for (const tbl of tables) {
+        const rows = Array.from(tbl.querySelectorAll('tr')).filter((tr) => isVisible(tr));
+        if (rows.length < 2) continue;
+        const headerCells = Array.from(rows[0].querySelectorAll('th, td'));
+        const headers = headerCells.map((c) => normalizeText(c.innerText || c.textContent));
+        const bkgIdx = headers.findIndex(
+          (h) => h === 'booking no' || h === 'booking_no' || (h.includes('booking') && !h.includes('etd'))
+        );
+        const hasContext = headers.some(
+          (h) => h === 'shipment no' || h === 'mbl no' || h === 'sales' || h === 'operator'
+        );
+        if (bkgIdx < 0 || !hasContext) continue;
+
+        let fallbackBooking = '';
+        for (let r = 1; r < rows.length; r++) {
+          const cells = rows[r].querySelectorAll('td, th');
+          const bVal = String((cells[bkgIdx] ? cells[bkgIdx].innerText || cells[bkgIdx].textContent : '') || '')
+            .replace(/[\\r\\n]+/g, ' ')
+            .trim();
+          if (!bVal) continue;
+          if (!fallbackBooking) fallbackBooking = bVal;
+          const rowText = String(rows[r].innerText || rows[r].textContent || '').toUpperCase();
+          if (qUpper && rowText.includes(qUpper)) {
+            return { bookingNo: bVal, container: tbl.closest('.window, .panel-window') || null };
+          }
+        }
+        if (fallbackBooking) {
+          return { bookingNo: fallbackBooking, container: tbl.closest('.window, .panel-window') || null };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async function runScrapeFourInOneBooking(queryValue, waitForResults) {
+    const q = String(queryValue || '').trim();
+    const maxAttempts = waitForResults ? 32 : 1;
+    let retriedQueryBtn = false;
+
+    for (let i = 0; i < maxAttempts; i++) {
+      const loading = getAllDocs().some((d) => isGridLoading(d));
+      if (!loading) {
+        const hit = extractFourInOneBookingOnce(q);
+        if (hit && hit.bookingNo) {
+          // If this 4-in-1 table appeared inside an EasyUI popup window in the desktop tab, close it cleanly
+          if (!waitForResults && hit.container) {
+            const closeBtn = hit.container.querySelector('.panel-tool-close');
+            if (closeBtn && isVisible(closeBtn)) {
+              clickEl(closeBtn, false);
+              await sleep(180);
+            }
+          }
+          return { ok: true, bookingNo: hit.bookingNo };
+        }
+
+        // If on the dedicated 4-in-1 tab and rows haven't loaded after ~2.2s, click its "query" button once
+        if (waitForResults && !retriedQueryBtn && i >= 7) {
+          const docs = getAllDocs();
+          for (const d of docs) {
+            const bodyTxt = normalizeText(d.body ? d.body.innerText : '');
+            if (!bodyTxt.includes('find correct job_no') && !bodyTxt.includes('in one box')) continue;
+            const qBtn = Array.from(
+              d.querySelectorAll('button, input[type="button"], input[type="submit"], a.l-btn, a')
+            ).find((el) => {
+              if (!isVisible(el)) return false;
+              const t = el.tagName === 'INPUT' ? normalizeText(el.value) : normalizeText(el.innerText || el.textContent);
+              return t === 'query' || t === 'search';
+            });
+            const qInp = Array.from(
+              d.querySelectorAll('input:not([type="hidden"]):not([type="button"]):not([type="submit"])')
+            ).find((inp) => isVisible(inp) && !inp.disabled && !inp.readOnly);
+            if (qInp && !String(qInp.value || '').trim() && q) {
+              setInputValue(qInp, q);
+            }
+            if (qBtn) {
+              retriedQueryBtn = true;
+              clickEl(qBtn, false);
+              break;
+            }
+          }
+        }
+      }
+      if (i + 1 < maxAttempts) {
+        await sleep(300);
+      }
+    }
+
+    return { ok: false, bookingNo: '' };
+  }
+
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || !message.type) return;
 
@@ -4680,8 +5053,19 @@ const KML_LOADER_JS = `(() => {
         searchField: message.searchField,
         consol: message.consol,
         searchValue: message.searchValue,
-        mode: message.mode
+        mode: message.mode,
+        isRetry: Boolean(message.isRetry)
       }).then(sendResponse);
+      return true;
+    }
+
+    if (message.type === 'KML_TRIGGER_FOUR_IN_ONE') {
+      runTriggerFourInOneSearch(message.booking).then(sendResponse);
+      return true;
+    }
+
+    if (message.type === 'KML_SCRAPE_FOUR_IN_ONE_BOOKING') {
+      runScrapeFourInOneBooking(message.query, Boolean(message.waitForResults)).then(sendResponse);
       return true;
     }
 
