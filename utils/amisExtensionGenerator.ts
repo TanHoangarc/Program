@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.7.0';
+export const AMIS_EXTENSION_VERSION = '1.7.1';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 export const UVN_DESKTOP_URL = 'http://uvn.longmerchant-in.com/desktop';
@@ -1019,7 +1019,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           const editUrl = item.directUrl || urlBySeq.get(item.seq) || '';
           const stepLabel =
             mode === 'booking_cost'
-              ? 'Đang mở Job ' + (idx + 1) + '/' + totalJobs + ' (' + jobCode + '): mở Billing POD lấy VND Cost...'
+              ? 'Đang mở Job ' + (idx + 1) + '/' + totalJobs + ' (' + jobCode + '): mở Billing POD lấy VND Cost & VND Sell...'
               : 'Đang mở Job ' + (idx + 1) + '/' + totalJobs + ' (' + jobCode + '): lấy Container & Billing POD (VND Sell)...';
           notifyProgress(stepLabel);
           chrome.tabs
@@ -1068,6 +1068,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                   cont20: Number(scraped.cont20) || 0,
                   cont40: Number(scraped.cont40) || 0,
                   sell: Number(scraped.sell) || 0,
+                  sellFound: Boolean(scraped.sellFound),
                   cost: Number(scraped.cost) || 0,
                   costFound: Boolean(scraped.costFound),
                   rawBoxInfo: scraped.rawBoxInfo || '',
@@ -1080,6 +1081,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                   cont20: 0,
                   cont40: 0,
                   sell: 0,
+                  sellFound: false,
                   cost: 0,
                   costFound: false,
                   rawBoxInfo: '',
@@ -1093,6 +1095,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                 cont20: 0,
                 cont40: 0,
                 sell: 0,
+                sellFound: false,
                 cost: 0,
                 costFound: false,
                 rawBoxInfo: '',
@@ -1106,6 +1109,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               cont20: 0,
               cont40: 0,
               sell: 0,
+              sellFound: false,
               cost: 0,
               costFound: false,
               rawBoxInfo: '',
@@ -4161,9 +4165,9 @@ const KML_LOADER_JS = `(() => {
     const isCostMode = mode === 'booking_cost';
 
     try {
-      // Cost-only mode (Booking -> Upload Cost): go straight to Billing POD and read VND cost
+      // Cost & Sell sync mode (Booking -> Upload Cost): go straight to Billing POD and read both VND cost and VND sell
       if (isCostMode) {
-        updateHud('Đang mở Billing POD' + label + ' (' + (jobCode || '') + ') để lấy VND Cost...', 40, true);
+        updateHud('Đang mở Billing POD' + label + ' (' + (jobCode || '') + ') để lấy VND Cost & VND Sell...', 40, true);
 
         let billingPodTab = null;
         for (let i = 0; i < 20; i++) {
@@ -4175,6 +4179,9 @@ const KML_LOADER_JS = `(() => {
         let vndCost = 0;
         let costFound = false;
         let costSource = 'no_billing_pod_tab';
+        let vndSell = 0;
+        let sellFound = false;
+        let sellSource = 'no_billing_pod_tab';
 
         if (billingPodTab) {
           clickEl(billingPodTab, false);
@@ -4186,21 +4193,27 @@ const KML_LOADER_JS = `(() => {
           for (let i = 0; i < 34; i++) {
             activePanel = getActiveTabPanel(document, billingPodTab);
             const loading = isPanelStillLoading(activePanel);
-            const found = !loading ? extractBillingPodVndCost(activePanel) : null;
+            const foundCost = !loading ? extractBillingPodVndCost(activePanel) : null;
+            const foundSell = !loading ? extractBillingPodVndSell(activePanel) : null;
 
-            if (found && isFinite(found.value)) {
-              if (found.value > 0) {
-                vndCost = found.value;
-                costFound = true;
-                costSource = found.source;
+            if (foundCost && isFinite(foundCost.value)) {
+              vndCost = foundCost.value;
+              costFound = true;
+              costSource = foundCost.source;
+            }
+            if (foundSell && isFinite(foundSell.value)) {
+              vndSell = foundSell.value;
+              sellFound = true;
+              sellSource = foundSell.source;
+            }
+
+            if (costFound && sellFound) {
+              if (vndCost > 0 && vndSell > 0) {
                 break;
               }
-              // When reading 0.00, wait 2 extra ticks (~700ms) so AJAX summary finishes updating if still initializing
+              // When either value reads 0.00, wait 2 extra ticks (~700ms) so AJAX summary finishes updating if still initializing
               zeroConfirmTicks++;
               if (zeroConfirmTicks >= 3) {
-                vndCost = 0;
-                costFound = true;
-                costSource = found.source;
                 break;
               }
             }
@@ -4211,13 +4224,25 @@ const KML_LOADER_JS = `(() => {
                 .join(' ')
             );
             if (!loading && panelText.length > 30 && i >= 12) {
-              const finalTry = extractBillingPodVndCost(activePanel);
-              if (finalTry && isFinite(finalTry.value)) {
-                vndCost = finalTry.value;
-                costFound = true;
-                costSource = finalTry.source;
-              } else {
-                costSource = 'not_found_in_billing_pod';
+              if (!costFound) {
+                const finalCost = extractBillingPodVndCost(activePanel);
+                if (finalCost && isFinite(finalCost.value)) {
+                  vndCost = finalCost.value;
+                  costFound = true;
+                  costSource = finalCost.source;
+                } else {
+                  costSource = 'not_found_in_billing_pod';
+                }
+              }
+              if (!sellFound) {
+                const finalSell = extractBillingPodVndSell(activePanel);
+                if (finalSell && isFinite(finalSell.value)) {
+                  vndSell = finalSell.value;
+                  sellFound = true;
+                  sellSource = finalSell.source;
+                } else {
+                  sellSource = 'not_found_in_billing_pod';
+                }
               }
               break;
             }
@@ -4226,7 +4251,11 @@ const KML_LOADER_JS = `(() => {
         }
 
         updateHud(
-          'Xong ' + (jobCode || 'Job') + ': VND Cost = ' + Number(vndCost).toLocaleString('en-US'),
+          'Xong ' +
+            (jobCode || 'Job') +
+            ': VND Cost = ' +
+            Number(vndCost).toLocaleString('en-US') +
+            (sellFound ? ' | VND Sell = ' + Number(vndSell).toLocaleString('en-US') : ''),
           100,
           false
         );
@@ -4236,11 +4265,12 @@ const KML_LOADER_JS = `(() => {
           jobCode: jobCode || '',
           cont20: 0,
           cont40: 0,
-          sell: 0,
+          sell: vndSell,
+          sellFound,
           cost: vndCost,
           costFound,
           rawBoxInfo: '',
-          sellSource: '',
+          sellSource,
           costSource
         };
       }

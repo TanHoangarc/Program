@@ -298,7 +298,15 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
     return new Promise<{
       ok: boolean;
       error?: string;
-      jobs?: Array<{ jobCode: string; cost: number; costFound: boolean; costSource?: string }>;
+      jobs?: Array<{
+        jobCode: string;
+        cost: number;
+        costFound: boolean;
+        costSource?: string;
+        sell: number;
+        sellFound: boolean;
+        sellSource?: string;
+      }>;
     }>((resolve) => {
       const requestId = `kb_kml_cost_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       let settled = false;
@@ -338,7 +346,10 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
               jobCode: String(j?.jobCode || '').trim(),
               cost: Math.max(0, Math.round(Number(j?.cost) || 0)),
               costFound: Boolean(j?.costFound),
-              costSource: String(j?.costSource || '')
+              costSource: String(j?.costSource || ''),
+              sell: Math.max(0, Math.round(Number(j?.sell) || 0)),
+              sellFound: Boolean(j?.sellFound),
+              sellSource: String(j?.sellSource || '')
             }))
             .filter((j: { jobCode: string }) => Boolean(j.jobCode))
         });
@@ -392,7 +403,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
       setKmlCostFeedback({
         type: 'error',
         text: latestVer
-          ? `Extension hiện tại (v${latestVer}) cần cập nhật lên v${AMIS_EXTENSION_VERSION} để tìm theo consol_no và lấy VND Cost (Billing POD). Hãy bấm "Cập nhật Ext v${AMIS_EXTENSION_VERSION}", giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions và F5 trang này.`
+          ? `Extension hiện tại (v${latestVer}) cần cập nhật lên v${AMIS_EXTENSION_VERSION} để đồng bộ cả VND Cost và VND Sell (Billing POD). Hãy bấm "Cập nhật Ext v${AMIS_EXTENSION_VERSION}", giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions và F5 trang này.`
           : `Chưa phát hiện Extension nội bộ trên Chrome. Hãy bấm "Tải Ext v${AMIS_EXTENSION_VERSION}", cài vào chrome://extensions rồi F5 trang này.`
       });
       return;
@@ -401,11 +412,21 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
     setIsUploadingKmlCost(true);
     setKmlCostFeedback({
       type: 'info',
-      text: `Đang truy cập System KML (Shipment) tìm consol_no = ${consolList[0]} để lấy VND Cost (Billing POD)...`
+      text: `Đang truy cập System KML (Shipment) tìm consol_no = ${consolList[0]} để lấy VND Cost & VND Sell (Billing POD)...`
     });
 
     try {
-      const scrapedByJobCode = new Map<string, { cost: number; costFound: boolean; costSource?: string }>();
+      const scrapedByJobCode = new Map<
+        string,
+        {
+          cost: number;
+          costFound: boolean;
+          costSource?: string;
+          sell: number;
+          sellFound: boolean;
+          sellSource?: string;
+        }
+      >();
       const errors: string[] = [];
 
       for (let i = 0; i < consolList.length; i++) {
@@ -427,7 +448,10 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
             scrapedByJobCode.set(key, {
               cost: item.cost,
               costFound: item.costFound,
-              costSource: item.costSource
+              costSource: item.costSource,
+              sell: item.sell,
+              sellFound: item.sellFound,
+              sellSource: item.sellSource
             });
           }
         });
@@ -446,6 +470,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
       const updatedJobs: JobData[] = [];
       const unmatchedCodes: string[] = [];
       const unreadableCostCodes: string[] = [];
+      const sellUpdatedCodes: string[] = [];
 
       booking.jobs.forEach((job) => {
         const key = String(job.jobCode || '').trim().toUpperCase();
@@ -454,15 +479,29 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
           unmatchedCodes.push(job.jobCode);
           return;
         }
-        if (!hit.costFound) {
+        const currentSell = Math.round(Number(job.sell) || 0);
+        const kmlSell = Math.max(0, Math.round(Number(hit.sell) || 0));
+        const shouldUpdateSell = hit.sellFound && kmlSell !== currentSell;
+
+        if (!hit.costFound && !shouldUpdateSell) {
           unreadableCostCodes.push(job.jobCode);
           return;
         }
-        const nextCost = Math.max(0, Math.round(Number(hit.cost) || 0));
+
+        const nextCost = hit.costFound
+          ? Math.max(0, Math.round(Number(hit.cost) || 0))
+          : Math.max(0, Math.round(Number(job.cost) || 0));
+        const nextSell = shouldUpdateSell ? kmlSell : currentSell;
+
+        if (shouldUpdateSell) {
+          sellUpdatedCodes.push(job.jobCode);
+        }
+
         updatedJobs.push({
           ...job,
           cost: nextCost,
-          profit: (job.sell || 0) - nextCost
+          sell: nextSell,
+          profit: nextSell - nextCost
         });
       });
 
@@ -485,6 +524,9 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
 
       const totalUpdatedCost = updatedJobs.reduce((sum, j) => sum + (j.cost || 0), 0);
       const notes: string[] = [];
+      if (sellUpdatedCodes.length > 0) {
+        notes.push(`Đã đồng bộ lại Sell (Doanh thu) cho ${sellUpdatedCodes.length} Job: ${sellUpdatedCodes.join(', ')}`);
+      }
       if (unmatchedCodes.length > 0) notes.push(`Chưa thấy trên KML: ${unmatchedCodes.join(', ')}`);
       if (unreadableCostCodes.length > 0) notes.push(`Chưa đọc được VND cost: ${unreadableCostCodes.join(', ')}`);
       if (errors.length > 0) notes.push(errors.join('; '));
