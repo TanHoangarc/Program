@@ -999,7 +999,17 @@ export const JobModal: React.FC<JobModalProps> = ({
       const docs = [];
       if (formData.amisLcDocNo) docs.push({ type: 'local', docNo: formData.amisLcDocNo, label: 'LC', isPayment: false });
       if (formData.amisDepositDocNo) docs.push({ type: 'deposit', docNo: formData.amisDepositDocNo, label: 'Cược', isPayment: false });
-      if (formData.amisDepositRefundDocNo && !formData.amisDepositRefundDocNo.startsWith('NTTK')) docs.push({ type: 'deposit_refund', docNo: formData.amisDepositRefundDocNo, label: 'Chi Hoàn', isPayment: true });
+      const depositRefundDocs = new Set<string>();
+      if (formData.amisDepositRefundDocNo && !formData.amisDepositRefundDocNo.startsWith('NTTK')) {
+          depositRefundDocs.add(formData.amisDepositRefundDocNo);
+          docs.push({ type: 'deposit_refund', docNo: formData.amisDepositRefundDocNo, label: 'Chi Hoàn', isPayment: true });
+      }
+      (formData.jobDeposits || []).forEach(dep => {
+          if (dep.amisDepositRefundDocNo && !dep.amisDepositRefundDocNo.startsWith('NTTK') && !depositRefundDocs.has(dep.amisDepositRefundDocNo)) {
+              depositRefundDocs.add(dep.amisDepositRefundDocNo);
+              docs.push({ type: 'deposit_refund', docNo: dep.amisDepositRefundDocNo, label: 'Chi Hoàn', isPayment: true });
+          }
+      });
       
       const extDocs = new Set();
       (formData.extensions || []).forEach(ext => {
@@ -1072,6 +1082,8 @@ export const JobModal: React.FC<JobModalProps> = ({
                                     targetId = ext?.id;
                                 } else if (doc.type === 'refund_overpayment') {
                                     targetId = doc.id;
+                                } else if (doc.type === 'deposit_refund') {
+                                    targetId = doc.docNo;
                                 }
                                 onViewReceipt && onViewReceipt(formData, doc.type as any, targetId);
                             }}
@@ -1404,6 +1416,24 @@ export const JobModal: React.FC<JobModalProps> = ({
                                             </div>
                                             <div className="col-span-4"><Label>Ngày Cược</Label><DateInput name="dateIn" value={dep.dateIn} onChange={(e) => handleJobDepositChange(dep.id, 'dateIn', e.target.value)} readOnly={isViewMode} /></div>
                                             <div className="col-span-4"><Label>Ngày Chi Hoàn</Label><DateInput name="dateOut" value={dep.dateOut} onChange={(e) => handleJobDepositChange(dep.id, 'dateOut', e.target.value)} readOnly={isViewMode} /></div>
+                                            {dep.amisDepositRefundDocNo && !dep.amisDepositRefundDocNo.startsWith('NTTK') && (
+                                                <div className="col-span-12 mt-1 pt-2 border-t border-slate-200/80 flex items-center justify-between text-xs bg-orange-50/70 p-2 rounded-lg border border-orange-200/60">
+                                                    <div className="flex items-center gap-1.5 text-orange-800 font-bold text-[11px]">
+                                                        <Receipt className="w-3.5 h-3.5 text-orange-600" />
+                                                        <span>Chi Hoàn Cược (Lần {index + 2}):</span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="font-bold text-orange-700 bg-white px-2 py-0.5 rounded border border-orange-200 text-xs">
+                                                            {dep.amisDepositRefundDocNo}
+                                                        </span>
+                                                        {(dep.amisDepositRefundDate || dep.dateOut) && (
+                                                            <span className="text-[10px] text-slate-500 font-medium">
+                                                                ({formatDateVN(dep.amisDepositRefundDate || dep.dateOut)})
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            )}
                                             {!isViewMode && <button type="button" onClick={() => removeJobDeposit(dep.id)} className="absolute -right-2 -top-2 bg-white border border-slate-200 rounded-full p-1 text-slate-400 hover:text-red-500 hover:border-red-200 shadow opacity-0 group-hover:opacity-100 transition-all"><Trash2 className="w-3.5 h-3.5"/></button>}
                                         </div>
                                     ))}

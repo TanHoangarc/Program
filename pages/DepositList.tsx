@@ -194,7 +194,7 @@ export const DepositList: React.FC<DepositListProps> = ({
   const customerDeposits = useMemo(() => {
     if (mode !== 'customer') return [];
     
-    let result = jobs.filter(job => job.thuCuoc > 0);
+    let result = jobs.filter(job => (job.thuCuoc || 0) > 0 || (job.jobDeposits || []).some(d => (d.amount || 0) > 0));
 
     result = result.filter(job => {
       const matchYear = filterYear ? job.year === Number(filterYear) : true;
@@ -202,16 +202,31 @@ export const DepositList: React.FC<DepositListProps> = ({
       
       // SEARCH BY JOB CODE
       const matchJob = filterEntity ? job.jobCode.toLowerCase().includes(filterEntity.toLowerCase()) : true;
+
+      const extraDeps = (job.jobDeposits || []).filter(d => (d.amount || 0) > 0);
+      const mainCompleted = (job.thuCuoc || 0) <= 0 || Boolean(job.ngayThuHoan);
+      const extrasCompleted = extraDeps.every(d => Boolean(d.dateOut));
+      const allCompleted = mainCompleted && extrasCompleted;
       
       let matchStatus = true;
-      if (filterStatus === 'pending') matchStatus = !job.ngayThuHoan;
-      if (filterStatus === 'completed') matchStatus = !!job.ngayThuHoan;
+      if (filterStatus === 'pending') matchStatus = !allCompleted;
+      if (filterStatus === 'completed') matchStatus = allCompleted;
 
       return matchYear && matchMonth && matchJob && matchStatus;
     });
 
     return result.map(job => {
         const customer = customers.find(c => c.id === job.maKhCuocId);
+        const extraDeps = (job.jobDeposits || []).filter(d => (d.amount || 0) > 0);
+        const totalDepositAmt = (job.thuCuoc || 0) + extraDeps.reduce((sum, d) => sum + (d.amount || 0), 0);
+        const mainCompleted = (job.thuCuoc || 0) <= 0 || Boolean(job.ngayThuHoan);
+        const extrasCompleted = extraDeps.every(d => Boolean(d.dateOut));
+        const allCompleted = mainCompleted && extrasCompleted;
+        const latestDateOut = allCompleted
+          ? (extraDeps.length > 0
+              ? (extraDeps[extraDeps.length - 1].dateOut || job.ngayThuHoan)
+              : job.ngayThuHoan)
+          : '';
         return {
           id: job.id,
           month: job.month,
@@ -219,9 +234,9 @@ export const DepositList: React.FC<DepositListProps> = ({
           jobCode: job.jobCode,
           customerCode: customer ? customer.code : 'N/A',
           customerName: customer ? customer.name : 'Unknown',
-          amount: job.thuCuoc,
-          dateIn: job.ngayThuCuoc, 
-          dateOut: job.ngayThuHoan,
+          amount: totalDepositAmt,
+          dateIn: job.ngayThuCuoc || (extraDeps[0]?.dateIn || ''), 
+          dateOut: latestDateOut,
           // NEW: File Link
           cvhcUrl: job.cvhcUrl,
           cvhcFileName: job.cvhcFileName

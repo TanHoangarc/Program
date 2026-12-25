@@ -319,6 +319,30 @@ async function startServer() {
                     return mergedExt;
                 });
             }
+
+            if (Array.isArray(mergedJob.jobDeposits) && Array.isArray(existingJob.jobDeposits)) {
+                const existingDepMap = new Map(existingJob.jobDeposits.map((d: any) => [d.id, d]));
+                const AMIS_DEP_REFUND_FIELDS = [
+                    "amisDepositRefundDocNo",
+                    "amisDepositRefundDesc",
+                    "amisDepositRefundDate",
+                    "amisDepositRefundAmount",
+                    "amisDepositRefundAccount"
+                ];
+
+                mergedJob.jobDeposits = mergedJob.jobDeposits.map((incDep: any) => {
+                    const existDep = existingDepMap.get(incDep.id);
+                    if (!existDep) return incDep;
+
+                    const mergedDep = { ...incDep };
+                    AMIS_DEP_REFUND_FIELDS.forEach(field => {
+                        if (mergedDep[field] === undefined && existDep[field] !== undefined) {
+                            mergedDep[field] = existDep[field];
+                        }
+                    });
+                    return mergedDep;
+                });
+            }
             
             return mergedJob;
         });

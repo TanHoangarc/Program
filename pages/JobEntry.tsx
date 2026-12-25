@@ -134,6 +134,8 @@ export const JobEntry: React.FC<JobEntryProps> = ({
   const [targetExtensionId, setTargetExtensionId] = useState<string | null>(
     null,
   ); // Added State
+  const [targetRefundId, setTargetRefundId] = useState<string | null>(null);
+  const [targetDepositRefundDocNo, setTargetDepositRefundDocNo] = useState<string | null>(null);
   const [isQuickReceiveOpen, setIsQuickReceiveOpen] = useState(false);
 
   const mismatchModalJob = useMemo(
@@ -301,11 +303,13 @@ export const JobEntry: React.FC<JobEntryProps> = ({
   const handleQuickReceive = (
     job: JobData,
     mode: ReceiveMode,
-    extId?: string,
+    targetId?: string,
   ) => {
     setQuickReceiveJob(job);
     setQuickReceiveMode(mode);
-    setTargetExtensionId(extId || null); // Capture specific extension ID
+    setTargetExtensionId(mode === "extension" ? targetId || null : null);
+    setTargetRefundId(mode === "refund_overpayment" ? targetId || null : null);
+    setTargetDepositRefundDocNo(mode === "deposit_refund" ? targetId || null : null);
     setIsQuickReceiveOpen(true);
     setActiveMenuId(null);
     setSelectedRowId(job.id); // Highlight when quick receiving
@@ -1836,6 +1840,8 @@ export const JobEntry: React.FC<JobEntryProps> = ({
           job={quickReceiveJob}
           mode={quickReceiveMode}
           targetExtensionId={targetExtensionId} // Pass target ID
+          targetRefundId={targetRefundId}
+          targetDepositRefundDocNo={targetDepositRefundDocNo}
           customers={customers}
           allJobs={jobs}
           usedDocNos={usedDocNos}

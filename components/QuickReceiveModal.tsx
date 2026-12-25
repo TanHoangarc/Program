@@ -18,10 +18,74 @@ interface QuickReceiveModalProps {
   allJobs?: JobData[];
   targetExtensionId?: string | null;
   targetRefundId?: string | null; // Added prop
+  targetDepositRefundDocNo?: string | null; // Target specific UNC docNo when editing deposit refund
   usedDocNos?: string[]; 
   initialAddedJobs?: JobData[];
   onAddCustomer?: (customer: Customer) => void;
 }
+
+interface DepositRefundEntry {
+  key: string;
+  jobId: string;
+  jobCode: string;
+  isMainDeposit: boolean;
+  depositId?: string;
+  label: string;
+  amount: number;
+  dateIn: string;
+  dateOut: string;
+  refundDocNo: string;
+  refundDate: string;
+  refundDesc: string;
+  refundAmount?: number;
+  refundAccount: string;
+}
+
+const getJobDepositEntries = (j: JobData): DepositRefundEntry[] => {
+  const entries: DepositRefundEntry[] = [];
+  const rootDoc = (j.amisDepositRefundDocNo && !j.amisDepositRefundDocNo.startsWith('NTTK')) ? j.amisDepositRefundDocNo : '';
+  const extraDeposits = j.jobDeposits || [];
+
+  if ((j.thuCuoc || 0) > 0 || extraDeposits.length === 0 || Boolean(rootDoc)) {
+    entries.push({
+      key: `${j.id}::main`,
+      jobId: j.id,
+      jobCode: j.jobCode,
+      isMainDeposit: true,
+      label: 'Cược Lần 1',
+      amount: j.thuCuoc || 0,
+      dateIn: j.ngayThuCuoc || '',
+      dateOut: j.ngayChiHoan || j.ngayThuHoan || '',
+      refundDocNo: rootDoc,
+      refundDate: j.amisDepositRefundDate || j.ngayChiHoan || '',
+      refundDesc: j.amisDepositRefundDesc || '',
+      refundAmount: j.amisDepositRefundAmount,
+      refundAccount: j.amisDepositRefundAccount || 'Công ty',
+    });
+  }
+
+  extraDeposits.forEach((dep, idx) => {
+    const depDoc = (dep.amisDepositRefundDocNo && !dep.amisDepositRefundDocNo.startsWith('NTTK')) ? dep.amisDepositRefundDocNo : '';
+    entries.push({
+      key: `${j.id}::${dep.id}`,
+      jobId: j.id,
+      jobCode: j.jobCode,
+      isMainDeposit: false,
+      depositId: dep.id,
+      label: `Cược Lần ${idx + 2}`,
+      amount: dep.amount || 0,
+      dateIn: dep.dateIn || '',
+      dateOut: dep.dateOut || '',
+      refundDocNo: depDoc,
+      refundDate: dep.amisDepositRefundDate || dep.dateOut || '',
+      refundDesc: dep.amisDepositRefundDesc || '',
+      refundAmount: dep.amisDepositRefundAmount,
+      refundAccount: dep.amisDepositRefundAccount || 'Công ty',
+    });
+  });
+
+  return entries;
+};
 
 // Reusable DateInput Component
 const DateInput = ({ 
@@ -84,7 +148,7 @@ const Label = ({ children }: { children?: React.ReactNode }) => (
 );
 
 export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
-  isOpen, onClose, onSave, job, mode, customers, allJobs, targetExtensionId, targetRefundId, usedDocNos = [], initialAddedJobs = [], onAddCustomer
+  isOpen, onClose, onSave, job, mode, customers, allJobs, targetExtensionId, targetRefundId, targetDepositRefundDocNo, usedDocNos = [], initialAddedJobs = [], onAddCustomer
 }) => {
   const [formData, setFormData] = useState<JobData>(job);
   const [otherSubMode, setOtherSubMode] = useState<'local' | 'deposit'>('local');
@@ -141,6 +205,8 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
   const [searchJobCode, setSearchJobCode] = useState('');
   
   const [selectedMergedExtIds, setSelectedMergedExtIds] = useState<Set<string>>(new Set());
+  const [selectedDepositKeys, setSelectedDepositKeys] = useState<Set<string>>(new Set());
+  const [formError, setFormError] = useState<string>('');
 
   const [quickAddTarget, setQuickAddTarget] = useState<{ type: 'MAIN' | 'DEPOSIT' | 'EXTENSION', extId?: string } | null>(null);
 
@@ -232,6 +298,25 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
           setAmisDesc(newDesc);
           setAmisAmount(mainAmt + extraAmt);
       }
+  };
+
+  const recalculateDepositRefundMerge = (currentMainJob: JobData, extraJobs: JobData[], currentSelectedKeys: Set<string>) => {
+      const allJobsList = [currentMainJob, ...extraJobs];
+      let totalAmount = 0;
+      const selectedJobCodes: string[] = [];
+
+      allJobsList.forEach(j => {
+          getJobDepositEntries(j).forEach(entry => {
+              if (currentSelectedKeys.has(entry.key)) {
+                  totalAmount += entry.amount || 0;
+                  selectedJobCodes.push(j.jobCode);
+              }
+          });
+      });
+
+      const codes = Array.from(new Set(selectedJobCodes.length > 0 ? selectedJobCodes : [currentMainJob.jobCode])).join('+');
+      setAmisAmount(totalAmount);
+      setAmisDesc(`Chi tiền cho KH HOÀN CƯỢC BL ${codes}`);
   };
 
   const recalculateDepositRelatedMerge = (currentMainJob: JobData, extraJobs: JobData[]) => {
@@ -370,10 +455,78 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
           const foundCust = customers.find(c => c.id === custId);
           setCustInputVal(foundCust ? foundCust.code : (custId || ''));
 
+      } else if (mode === 'deposit_refund') {
+          setFormError('');
+          const mainEntries = getJobDepositEntries(deepCopyJob);
+          const initialDepKeys = new Set<string>();
+
+          if (targetDepositRefundDocNo) {
+              orgDoc = targetDepositRefundDocNo;
+          } else {
+              // 1. Prioritize unrefunded deposit entries (so Cược Lần 2, Lần 3... create a new UNC voucher)
+              const unrefundedEntries = mainEntries.filter(e => !e.refundDocNo && e.amount > 0);
+              if (unrefundedEntries.length > 0) {
+                  orgDoc = '';
+                  unrefundedEntries.forEach(e => initialDepKeys.add(e.key));
+              } else {
+                  // 2. If all deposits are already refunded, open the most recent refund voucher in edit mode
+                  const refundedEntries = mainEntries.filter(e => Boolean(e.refundDocNo));
+                  if (refundedEntries.length > 0) {
+                      orgDoc = refundedEntries[refundedEntries.length - 1].refundDocNo;
+                  } else {
+                      orgDoc = '';
+                      mainEntries.forEach(e => initialDepKeys.add(e.key));
+                  }
+              }
+          }
+
+          if (orgDoc) {
+              if (mergedJobs.length === 0 && allJobs) {
+                  mergedJobs = allJobs.filter(j =>
+                      j.id !== deepCopyJob.id &&
+                      getJobDepositEntries(j).some(e => e.refundDocNo === orgDoc)
+                  );
+              }
+              [deepCopyJob, ...mergedJobs].forEach(j => {
+                  getJobDepositEntries(j).forEach(e => {
+                      if (e.refundDocNo === orgDoc) initialDepKeys.add(e.key);
+                  });
+              });
+          }
+
+          setOriginalGroupDocNo(orgDoc);
+          setAddedJobs(mergedJobs);
+          setSelectedDepositKeys(initialDepKeys);
+
+          const initialCustId = deepCopyJob.maKhCuocId || (deepCopyJob.jobDeposits?.find((d: any) => d.customerId)?.customerId) || deepCopyJob.customerId || '';
+          const foundCust = customers.find(c => c.id === initialCustId);
+          setCustInputVal(foundCust ? foundCust.code : initialCustId);
+
+          const allMergedList = [deepCopyJob, ...mergedJobs];
+          const selectedEntries = allMergedList.flatMap(j => getJobDepositEntries(j)).filter(e => initialDepKeys.has(e.key));
+          const sumSelected = selectedEntries.reduce((sum, e) => sum + (e.amount || 0), 0);
+          const codes = Array.from(new Set(selectedEntries.length > 0 ? selectedEntries.map(e => e.jobCode) : [deepCopyJob.jobCode])).join('+');
+
+          setAmisDocNo(orgDoc || generateNextDocNo(jobsForCalc, 'UNC', 5, extra));
+
+          if (orgDoc) {
+              const metaEntry = selectedEntries.find(e => e.refundDate || e.refundDesc) || selectedEntries[0];
+              const savedAmountEntry = selectedEntries.find(e => e.refundAmount !== undefined && e.refundAmount > 0);
+              setAmisDate(metaEntry?.refundDate || new Date().toISOString().split('T')[0]);
+              setAmisAccount(metaEntry?.refundAccount || 'Công ty');
+              setAmisDesc(metaEntry?.refundDesc || `Chi tiền cho KH HOÀN CƯỢC BL ${codes}`);
+              setAmisAmount(savedAmountEntry?.refundAmount !== undefined ? savedAmountEntry.refundAmount : sumSelected);
+          } else {
+              setAmisDate(new Date().toISOString().split('T')[0]);
+              setAmisAccount('Công ty');
+              setAmisDesc(`Chi tiền cho KH HOÀN CƯỢC BL ${codes}`);
+              setAmisAmount(sumSelected);
+          }
+
       } else {
+          setFormError('');
           if (mode === 'local' || mode === 'other' || mode === 'refund_overpayment') orgDoc = deepCopyJob.amisLcDocNo || '';
           else if (mode === 'deposit') orgDoc = deepCopyJob.amisDepositDocNo || '';
-          else if (mode === 'deposit_refund') orgDoc = deepCopyJob.amisDepositRefundDocNo || '';
           else if (mode === 'deposit_refund_thu') orgDoc = deepCopyJob.amisBookingDepositRefundDocNo || (deepCopyJob.amisDepositRefundDocNo && deepCopyJob.amisDepositRefundDocNo.startsWith('NTTK') ? deepCopyJob.amisDepositRefundDocNo : '');
           
           setOriginalGroupDocNo(orgDoc);
@@ -384,8 +537,6 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
                   mergedJobs = allJobs.filter(j => j.id !== deepCopyJob.id && j.amisLcDocNo === orgDoc && isSameReceiptDate(j.localChargeDate, deepCopyJob.localChargeDate));
               } else if (mode === 'deposit') {
                   mergedJobs = allJobs.filter(j => j.id !== deepCopyJob.id && j.amisDepositDocNo === orgDoc && isSameReceiptDate(j.ngayThuCuoc, deepCopyJob.ngayThuCuoc));
-              } else if (mode === 'deposit_refund') {
-                  mergedJobs = allJobs.filter(j => j.id !== deepCopyJob.id && j.amisDepositRefundDocNo === orgDoc && isSameReceiptDate(j.amisDepositRefundDate || j.ngayChiHoan, deepCopyJob.amisDepositRefundDate || deepCopyJob.ngayChiHoan));
               } else if (mode === 'deposit_refund_thu') {
                   const mainRefDate = deepCopyJob.amisBookingDepositRefundDate || deepCopyJob.amisDepositRefundDate;
                   mergedJobs = allJobs.filter(j => {
@@ -398,7 +549,7 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
           }
           setAddedJobs(mergedJobs);
 
-          let initialCustId = mode === 'deposit_refund_thu' ? (deepCopyJob.line || deepCopyJob.customerId) : ((mode === 'deposit' || mode === 'deposit_refund') ? deepCopyJob.maKhCuocId : deepCopyJob.customerId);
+          let initialCustId = mode === 'deposit_refund_thu' ? (deepCopyJob.line || deepCopyJob.customerId) : (mode === 'deposit' ? deepCopyJob.maKhCuocId : deepCopyJob.customerId);
           const foundCust = customers.find(c => c.id === initialCustId);
           setCustInputVal(foundCust ? foundCust.code : (initialCustId || ''));
 
@@ -437,22 +588,6 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
               setAmisDate(deepCopyJob.ngayThuCuoc || new Date().toISOString().split('T')[0]);
               setAmisDesc(deepCopyJob.amisDepositDesc || `Thu tiền của KH CƯỢC CONT BL ${deepCopyJob.jobCode}`);
               setAmisAccount(deepCopyJob.amisDepositAccount || 'Công ty');
-          } else if (mode === 'deposit_refund') {
-              setAmisDocNo(orgDoc || generateNextDocNo(jobsForCalc, 'UNC')); 
-              setAmisDate(deepCopyJob.amisDepositRefundDate || deepCopyJob.ngayChiHoan || new Date().toISOString().split('T')[0]);
-              setAmisAccount(deepCopyJob.amisDepositRefundAccount || 'Công ty');
-              
-              if (mergedJobs.length > 0) {
-                  const allJobs = [deepCopyJob, ...mergedJobs];
-                  const total = allJobs.reduce((sum, j) => sum + (j.thuCuoc || 0), 0);
-                  const codes = Array.from(new Set(allJobs.map(j => j.jobCode))).join('+');
-                  setAmisDesc(deepCopyJob.amisDepositRefundDesc || `Chi tiền cho KH HOÀN CƯỢC BL ${codes}`);
-                  setAmisAmount(deepCopyJob.amisDepositRefundAmount !== undefined ? deepCopyJob.amisDepositRefundAmount : total); 
-              } else {
-                  setAmisDesc(deepCopyJob.amisDepositRefundDesc || `Chi tiền cho KH HOÀN CƯỢC BL ${deepCopyJob.jobCode}`);
-                  const defaultAmount = deepCopyJob.thuCuoc || 0;
-                  setAmisAmount(deepCopyJob.amisDepositRefundAmount !== undefined ? deepCopyJob.amisDepositRefundAmount : defaultAmount); 
-              }
           } else if (mode === 'deposit_refund_thu') {
               setAmisDocNo(orgDoc || generateNextDocNo(jobsForCalc, 'NTTK')); 
               setAmisDate(deepCopyJob.amisBookingDepositRefundDate || deepCopyJob.ngayThuHoan || new Date().toISOString().split('T')[0]);
@@ -490,7 +625,7 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
           }
       }
     }
-  }, [isOpen, job.id, mode, targetExtensionId, targetRefundId, customers]);
+  }, [isOpen, job.id, mode, targetExtensionId, targetRefundId, targetDepositRefundDocNo, customers]);
 
   const handleOpenQuickAdd = (type: 'MAIN' | 'DEPOSIT' | 'EXTENSION', extId?: string) => {
       setQuickAddTarget({ type, extId });
@@ -819,20 +954,102 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
             amisBookingDepositRefundAmount: 0
         }));
     } else if (mode === 'deposit_refund') {
-        mergedList.forEach((j, index) => {
-            const isMainJob = index === 0;
-            onSave({ 
-                ...j, 
-                amisDepositRefundDocNo: amisDocNo, 
-                amisDepositRefundDesc: amisDesc, 
-                amisDepositRefundDate: amisDate, 
-                amisDepositRefundAmount: isMainJob ? amisAmount : undefined,
-                amisDepositRefundAccount: amisAccount,
-                ngayChiHoan: amisDate,
-                ngayThuHoan: amisDate 
-            });
+        if (selectedDepositKeys.size === 0) {
+            setFormError('Vui lòng chọn ít nhất 1 phiếu cược để lập phiếu chi hoàn cược.');
+            return;
+        }
+        setFormError('');
+        let assignedPrimaryAmount = false;
+
+        mergedList.forEach((j) => {
+            const updatedJob: JobData = { ...j };
+            const mainKey = `${j.id}::main`;
+            const isMainSelected = selectedDepositKeys.has(mainKey);
+            const rootOwnedByThisVoucher = Boolean(originalGroupDocNo && j.amisDepositRefundDocNo === originalGroupDocNo);
+
+            if (isMainSelected) {
+                updatedJob.amisDepositRefundDocNo = amisDocNo;
+                updatedJob.amisDepositRefundDesc = amisDesc;
+                updatedJob.amisDepositRefundDate = amisDate;
+                updatedJob.amisDepositRefundAccount = amisAccount;
+                updatedJob.amisDepositRefundAmount = !assignedPrimaryAmount ? amisAmount : undefined;
+                if (!assignedPrimaryAmount) assignedPrimaryAmount = true;
+                updatedJob.ngayChiHoan = amisDate;
+                updatedJob.ngayThuHoan = amisDate;
+            } else if (rootOwnedByThisVoucher) {
+                updatedJob.amisDepositRefundDocNo = '';
+                updatedJob.amisDepositRefundDesc = '';
+                updatedJob.amisDepositRefundDate = '';
+                updatedJob.amisDepositRefundAmount = 0;
+                updatedJob.ngayChiHoan = '';
+                updatedJob.ngayThuHoan = '';
+            }
+
+            if (j.jobDeposits && j.jobDeposits.length > 0) {
+                updatedJob.jobDeposits = j.jobDeposits.map(dep => {
+                    const depKey = `${j.id}::${dep.id}`;
+                    const isDepSelected = selectedDepositKeys.has(depKey);
+                    const depOwnedByThisVoucher = Boolean(originalGroupDocNo && dep.amisDepositRefundDocNo === originalGroupDocNo);
+
+                    if (isDepSelected) {
+                        const depAmt = !assignedPrimaryAmount ? amisAmount : undefined;
+                        if (!assignedPrimaryAmount) assignedPrimaryAmount = true;
+                        return {
+                            ...dep,
+                            dateOut: amisDate,
+                            amisDepositRefundDocNo: amisDocNo,
+                            amisDepositRefundDesc: amisDesc,
+                            amisDepositRefundDate: amisDate,
+                            amisDepositRefundAccount: amisAccount,
+                            amisDepositRefundAmount: depAmt,
+                        };
+                    } else if (depOwnedByThisVoucher) {
+                        return {
+                            ...dep,
+                            dateOut: '',
+                            amisDepositRefundDocNo: '',
+                            amisDepositRefundDesc: '',
+                            amisDepositRefundDate: '',
+                            amisDepositRefundAccount: '',
+                            amisDepositRefundAmount: 0,
+                        };
+                    }
+                    return dep;
+                });
+            }
+
+            onSave(updatedJob);
         });
-        removedJobs.forEach(remJob => onSave({ ...remJob, amisDepositRefundDocNo: '', amisDepositRefundDesc: '', amisDepositRefundDate: '', amisDepositRefundAmount: 0, ngayChiHoan: '', ngayThuHoan: '' }));
+
+        if (originalGroupDocNo) {
+            removedJobs.forEach(remJob => {
+                const cleanedJob: JobData = { ...remJob };
+                if (cleanedJob.amisDepositRefundDocNo === originalGroupDocNo) {
+                    cleanedJob.amisDepositRefundDocNo = '';
+                    cleanedJob.amisDepositRefundDesc = '';
+                    cleanedJob.amisDepositRefundDate = '';
+                    cleanedJob.amisDepositRefundAmount = 0;
+                    cleanedJob.ngayChiHoan = '';
+                    cleanedJob.ngayThuHoan = '';
+                }
+                if (cleanedJob.jobDeposits && cleanedJob.jobDeposits.length > 0) {
+                    cleanedJob.jobDeposits = cleanedJob.jobDeposits.map(dep =>
+                        dep.amisDepositRefundDocNo === originalGroupDocNo
+                            ? {
+                                ...dep,
+                                dateOut: '',
+                                amisDepositRefundDocNo: '',
+                                amisDepositRefundDesc: '',
+                                amisDepositRefundDate: '',
+                                amisDepositRefundAccount: '',
+                                amisDepositRefundAmount: 0,
+                            }
+                            : dep
+                    );
+                }
+                onSave(cleanedJob);
+            });
+        }
     } else if (mode === 'refund_overpayment') {
         let updatedRefunds = [...(formData.refunds || [])];
         
@@ -853,8 +1070,15 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
   const handleAddJob = () => {
       if (!allJobs) return;
       const found = allJobs.find(j => j.jobCode.trim().toLowerCase() === searchJobCode.trim().toLowerCase() && j.id !== formData.id);
-      if (!found) return alert("Không tìm thấy Job Code này!");
-      if (addedJobs.some(j => j.id === found.id)) return alert("Job này đã được thêm!");
+      if (!found) {
+          setFormError("Không tìm thấy Job Code này!");
+          return;
+      }
+      if (addedJobs.some(j => j.id === found.id)) {
+          setFormError("Job này đã được thêm!");
+          return;
+      }
+      setFormError('');
       const newAddedJobs = [...addedJobs, found];
       setAddedJobs(newAddedJobs);
       setSearchJobCode('');
@@ -864,7 +1088,18 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
           (found.extensions || []).forEach(e => { if (!e.amisDocNo) newSet.add(e.id); });
           setSelectedMergedExtIds(newSet);
           recalculateMerge(mainExtensionInvoice, newAddedJobs, newSet);
-      } else if (mode === 'deposit_refund' || mode === 'deposit_refund_thu' || mode === 'deposit') {
+      } else if (mode === 'deposit_refund') {
+          const newSet = new Set<string>(selectedDepositKeys);
+          const entries = getJobDepositEntries(found);
+          const unrefundedWithAmt = entries.filter(e => !e.refundDocNo && e.amount > 0);
+          if (unrefundedWithAmt.length > 0) {
+              unrefundedWithAmt.forEach(e => newSet.add(e.key));
+          } else {
+              entries.filter(e => !e.refundDocNo).forEach(e => newSet.add(e.key));
+          }
+          setSelectedDepositKeys(newSet);
+          recalculateDepositRefundMerge(formData, newAddedJobs, newSet);
+      } else if (mode === 'deposit_refund_thu' || mode === 'deposit') {
           recalculateDepositRelatedMerge(formData, newAddedJobs);
       } else { 
           recalculateMerge(mainJobInvoice, newAddedJobs); 
@@ -881,7 +1116,14 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
           if (jobToRemove?.extensions) jobToRemove.extensions.forEach(e => newSet.delete(e.id));
           setSelectedMergedExtIds(newSet);
           recalculateMerge(mainExtensionInvoice, newAddedJobs, newSet);
-      } else if (mode === 'deposit_refund' || mode === 'deposit_refund_thu' || mode === 'deposit') {
+      } else if (mode === 'deposit_refund') {
+          const newSet = new Set<string>(selectedDepositKeys);
+          Array.from(newSet).forEach(k => {
+              if (k.startsWith(`${id}::`)) newSet.delete(k);
+          });
+          setSelectedDepositKeys(newSet);
+          recalculateDepositRefundMerge(formData, newAddedJobs, newSet);
+      } else if (mode === 'deposit_refund_thu' || mode === 'deposit') {
           recalculateDepositRelatedMerge(formData, newAddedJobs);
       } else {
           recalculateMerge(mainJobInvoice, newAddedJobs);
@@ -893,6 +1135,14 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
       if (isChecked) newSet.add(extId); else newSet.delete(extId);
       setSelectedMergedExtIds(newSet);
       recalculateMerge(mainExtensionInvoice, addedJobs, newSet);
+  };
+
+  const handleToggleDepositItem = (depKey: string, isChecked: boolean) => {
+      const newSet = new Set<string>(selectedDepositKeys);
+      if (isChecked) newSet.add(depKey); else newSet.delete(depKey);
+      setSelectedDepositKeys(newSet);
+      setFormError('');
+      recalculateDepositRefundMerge(formData, addedJobs, newSet);
   };
 
   if (!isOpen) return null;
@@ -930,32 +1180,49 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
             <form onSubmit={handleSubmit} className="space-y-6">
             
             {(mode === 'local' || mode === 'other' || mode === 'extension' || mode === 'deposit_refund' || mode === 'deposit') && (
-                <div className="bg-blue-50 p-4 rounded-xl border border-blue-200 shadow-sm mb-4">
-                    <h3 className="text-xs font-bold text-blue-800 uppercase flex items-center mb-3"><Layers className="w-4 h-4 mr-2" /> Gộp Job (Thu cùng phiếu)</h3>
+                <div className={`p-4 rounded-xl border shadow-sm mb-4 ${mode === 'deposit_refund' ? 'bg-red-50/70 border-red-200' : 'bg-blue-50 border-blue-200'}`}>
+                    <div className="flex items-center justify-between mb-3">
+                        <h3 className={`text-xs font-bold uppercase flex items-center ${mode === 'deposit_refund' ? 'text-red-800' : 'text-blue-800'}`}>
+                            <Layers className="w-4 h-4 mr-2" />
+                            {mode === 'deposit_refund' ? 'Chọn Phiếu Cược & Gộp Job (Chi hoàn cùng phiếu)' : 'Gộp Job (Thu cùng phiếu)'}
+                        </h3>
+                        {mode === 'deposit_refund' && (
+                            <span className="text-[11px] font-bold text-red-700 bg-white px-2 py-0.5 rounded border border-red-200">
+                                Đã chọn {selectedDepositKeys.size} phiếu cược
+                            </span>
+                        )}
+                    </div>
                     <div className="flex gap-2 mb-3">
                         <div className="relative flex-1">
                             <Search className="absolute left-2.5 top-2.5 w-4 h-4 text-slate-400" />
-                            <input type="text" value={searchJobCode} onChange={(e) => setSearchJobCode(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleAddJob())} placeholder="Nhập Job Code để gộp..." className="w-full pl-9 pr-4 py-2 border rounded-lg text-sm font-medium focus:ring-2 focus:ring-blue-500 outline-none" />
+                            <input type="text" value={searchJobCode} onChange={(e) => { setSearchJobCode(e.target.value); if (formError) setFormError(''); }} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleAddJob())} placeholder="Nhập Job Code để gộp..." className="w-full pl-9 pr-4 py-2 bg-white border rounded-lg text-sm font-medium focus:ring-2 focus:ring-blue-500 outline-none" />
                         </div>
-                        <button type="button" onClick={handleAddJob} className="bg-blue-600 text-white px-3 py-2 rounded-lg text-sm font-bold hover:bg-blue-700 shadow-sm">Thêm</button>
+                        <button type="button" onClick={handleAddJob} className={`text-white px-3 py-2 rounded-lg text-sm font-bold shadow-sm ${mode === 'deposit_refund' ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'}`}>Thêm</button>
                     </div>
+                    {formError && (
+                        <div className="mb-3 px-3 py-2 rounded-lg bg-red-100 border border-red-300 text-xs font-bold text-red-700">
+                            {formError}
+                        </div>
+                    )}
                     {[formData, ...addedJobs].length > 0 && (
-                        <div className="bg-white rounded-lg border border-blue-100 overflow-hidden">
+                        <div className={`bg-white rounded-lg border overflow-hidden ${mode === 'deposit_refund' ? 'border-red-100' : 'border-blue-100'}`}>
                             <table className="w-full text-xs text-left">
-                                <thead className="bg-blue-100/50 font-bold text-blue-800">
+                                <thead className={`font-bold ${mode === 'deposit_refund' ? 'bg-red-100/50 text-red-800' : 'bg-blue-100/50 text-blue-800'}`}>
                                     <tr>
                                         <th className="px-3 py-2">Job Code</th>
                                         {(mode === 'local' || mode === 'other') && <th className="px-3 py-2">Invoice</th>}
-                                        <th className="px-3 py-2 text-right">Chi tiết</th>
+                                        <th className={`px-3 py-2 ${mode === 'deposit_refund' || mode === 'extension' ? 'text-left' : 'text-right'}`}>
+                                            {mode === 'deposit_refund' ? 'Chọn phiếu cược hoàn' : 'Chi tiết'}
+                                        </th>
                                         <th className="px-3 py-2 w-8"></th>
                                     </tr>
                                 </thead>
-                                <tbody className="divide-y divide-blue-50">
+                                <tbody className={`divide-y ${mode === 'deposit_refund' ? 'divide-red-50' : 'divide-blue-50'}`}>
                                     {[formData, ...addedJobs].map(j => {
                                         const isMain = j.id === formData.id;
                                         return (
-                                        <tr key={j.id} className={`group ${isMain ? 'bg-blue-50/40' : ''}`}>
-                                            <td className="px-3 py-2 font-medium align-top pt-3">{j.jobCode} {isMain && <span className="ml-2 text-[10px] bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded border border-blue-200 font-bold">CHÍNH</span>}</td>
+                                        <tr key={j.id} className={`group ${isMain ? (mode === 'deposit_refund' ? 'bg-red-50/30' : 'bg-blue-50/40') : ''}`}>
+                                            <td className="px-3 py-2 font-medium align-top pt-3 whitespace-nowrap">{j.jobCode} {isMain && <span className={`ml-1.5 text-[10px] px-1.5 py-0.5 rounded border font-bold ${mode === 'deposit_refund' ? 'bg-red-100 text-red-700 border-red-200' : 'bg-blue-100 text-blue-700 border-blue-200'}`}>CHÍNH</span>}</td>
                                             
                                             {(mode === 'local' || mode === 'other') && (
                                                 <td className="px-3 py-2 align-top pt-3 text-slate-500">
@@ -981,7 +1248,40 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
                                                             )
                                                         })}
                                                     </div>
-                                                ) : <div className="text-right pt-1 font-bold text-slate-700">{new Intl.NumberFormat('en-US').format((mode === 'deposit_refund' || mode === 'deposit') ? j.thuCuoc : j.localChargeTotal || 0)}</div>}
+                                                ) : mode === 'deposit_refund' ? (
+                                                    <div className="space-y-1">
+                                                        {getJobDepositEntries(j).map(entry => {
+                                                            const isRefundedOther = Boolean(entry.refundDocNo && (!originalGroupDocNo || entry.refundDocNo !== originalGroupDocNo));
+                                                            const isChecked = selectedDepositKeys.has(entry.key);
+                                                            return (
+                                                                <label key={entry.key} className={`flex items-center gap-2 p-1.5 rounded-lg border transition-colors ${isRefundedOther ? 'opacity-60 cursor-not-allowed bg-slate-50 border-slate-100' : isChecked ? 'cursor-pointer bg-red-50/60 border-red-200' : 'cursor-pointer border-transparent hover:bg-slate-50'}`}>
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={isChecked}
+                                                                        disabled={isRefundedOther}
+                                                                        onChange={(e) => handleToggleDepositItem(entry.key, e.target.checked)}
+                                                                        className="w-3.5 h-3.5 rounded text-red-600 focus:ring-red-500 border-gray-300"
+                                                                    />
+                                                                    <div className="flex-1 text-[11px] flex items-center justify-between gap-2">
+                                                                        <div className="flex items-center flex-wrap gap-1.5">
+                                                                            <span className="font-bold text-slate-800">{entry.label}</span>
+                                                                            {entry.dateIn && (
+                                                                                <span className="text-[10px] text-slate-500">({formatDateVN(entry.dateIn)})</span>
+                                                                            )}
+                                                                            <span className="text-slate-300">|</span>
+                                                                            <span className="text-red-600 font-bold">{new Intl.NumberFormat('en-US').format(entry.amount)} VND</span>
+                                                                        </div>
+                                                                        {isRefundedOther && (
+                                                                            <div className="flex items-center text-orange-600 font-bold text-[9px] uppercase bg-orange-50 px-1.5 py-0.5 rounded border border-orange-200 shrink-0">
+                                                                                <Lock className="w-2.5 h-2.5 mr-0.5" /> Đã hoàn ({entry.refundDocNo})
+                                                                            </div>
+                                                                        )}
+                                                                    </div>
+                                                                </label>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                ) : <div className="text-right pt-1 font-bold text-slate-700">{new Intl.NumberFormat('en-US').format(mode === 'deposit' ? j.thuCuoc : j.localChargeTotal || 0)}</div>}
                                             </td>
                                             <td className="px-3 py-2 text-center align-top pt-2">{!isMain && <button type="button" onClick={() => handleRemoveAddedJob(j.id)} className="text-red-400 hover:text-red-600"><Trash2 className="w-3.5 h-3.5" /></button>}</td>
                                         </tr>
@@ -1041,7 +1341,7 @@ export const QuickReceiveModal: React.FC<QuickReceiveModalProps> = ({
                         <div><Label>Số Chứng Từ (AMIS)</Label><input type="text" value={mode === 'extension' ? newExtension.amisDocNo : amisDocNo} onChange={(e) => { if(mode === 'extension') setNewExtension(prev => ({...prev, amisDocNo: e.target.value})); else setAmisDocNo(e.target.value); }} className={`w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm font-bold focus:outline-none focus:ring-2 ${isRedTheme ? 'text-red-800 focus:ring-red-500' : 'text-blue-800 focus:ring-blue-500'}`} /></div>
                     </div>
                     <div className={`grid gap-5 ${mode === 'local' || mode === 'extension' ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                        <div><Label>Tổng tiền thu</Label><div className="relative"><input type="text" required value={currentMainAmount ? new Intl.NumberFormat('en-US').format(currentMainAmount) : ''} onChange={(e) => { const val = Number(e.target.value.replace(/,/g, '')); if (!isNaN(val)) handleAmountChange(val); }} className={`w-full pl-4 pr-14 py-2 bg-white border border-slate-300 rounded-lg text-sm font-bold focus:outline-none focus:ring-2 text-right ${isRedTheme ? 'text-red-700 focus:ring-red-500' : 'text-blue-700 focus:ring-blue-500'}`} placeholder="0" /><span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">VND</span></div></div>
+                        <div><Label>{isRedTheme ? 'Tổng tiền chi' : 'Tổng tiền thu'}</Label><div className="relative"><input type="text" required value={currentMainAmount ? new Intl.NumberFormat('en-US').format(currentMainAmount) : ''} onChange={(e) => { const val = Number(e.target.value.replace(/,/g, '')); if (!isNaN(val)) handleAmountChange(val); }} className={`w-full pl-4 pr-14 py-2 bg-white border border-slate-300 rounded-lg text-sm font-bold focus:outline-none focus:ring-2 text-right ${isRedTheme ? 'text-red-700 focus:ring-red-500' : 'text-blue-700 focus:ring-blue-500'}`} placeholder="0" /><span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">VND</span></div></div>
                         {(mode === 'local' || mode === 'extension') && (
                             <div><Label>Tài Khoản</Label><select value={mode === 'extension' ? newExtension.amisAccount : amisAccount} onChange={(e) => { if(mode === 'extension') setNewExtension(prev => ({...prev, amisAccount: e.target.value})); else setAmisAccount(e.target.value); }} className={`w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm font-bold focus:outline-none focus:ring-2 ${isRedTheme ? 'text-red-800 focus:ring-red-500' : 'text-blue-800 focus:ring-blue-500'}`}><option value="Công ty">Công ty</option><option value="Cá nhân">Cá nhân</option></select></div>
                         )}

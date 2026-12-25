@@ -148,6 +148,19 @@ export interface AdditionalReceipt {
 // JOB DATA – HOÀN CHỈNH
 // ============================================================
 
+export interface JobDepositItem {
+  id: string;
+  customerId: string;
+  amount: number;
+  dateIn: string;
+  dateOut: string;
+  amisDepositRefundDocNo?: string;
+  amisDepositRefundDesc?: string;
+  amisDepositRefundDate?: string;
+  amisDepositRefundAmount?: number;
+  amisDepositRefundAccount?: string;
+}
+
 export interface JobData {
   id: string;
 
@@ -220,7 +233,7 @@ export interface JobData {
   ngayThuCuoc: string;
   ngayThuHoan: string;
   
-  jobDeposits?: { id: string; customerId: string; amount: number; dateIn: string; dateOut: string; }[];
+  jobDeposits?: JobDepositItem[];
 
   // AMIS Fields for Deposit In (Thu Cược)
   amisDepositDocNo?: string;

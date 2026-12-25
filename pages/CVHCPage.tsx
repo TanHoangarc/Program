@@ -406,6 +406,7 @@ export const CVHCPage: React.FC<CVHCPageProps> = ({
       if (j.amisDepositOutDocNo) list.push(j.amisDepositOutDocNo);
       if (j.amisExtensionPaymentDocNo) list.push(j.amisExtensionPaymentDocNo);
       if (j.amisDepositRefundDocNo) list.push(j.amisDepositRefundDocNo);
+      (j.jobDeposits || []).forEach(d => { if (d.amisDepositRefundDocNo) list.push(d.amisDepositRefundDocNo); });
       (j.extensions || []).forEach(e => { if (e.amisDocNo) list.push(e.amisDocNo); });
       (j.refunds || []).forEach(r => { if (r.docNo) list.push(r.docNo); });
       (j.additionalReceipts || []).forEach(r => { if (r.docNo) list.push(r.docNo); });

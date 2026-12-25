@@ -138,6 +138,10 @@ export const generateNextDocNo = (jobs: JobData[], prefix: string, padding: numb
     if (j.extensions) {
       j.extensions.forEach(ext => checkValue(ext.amisDocNo));
     }
+
+    if (j.jobDeposits) {
+      j.jobDeposits.forEach(dep => checkValue(dep.amisDepositRefundDocNo));
+    }
     
     // Check refunds
     if (j.refunds) {

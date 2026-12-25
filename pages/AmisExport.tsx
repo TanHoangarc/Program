@@ -70,6 +70,7 @@ export const AmisExport: React.FC<AmisExportProps> = ({
   const [isQuickReceiveOpen, setIsQuickReceiveOpen] = useState(false);
   const [targetExtensionId, setTargetExtensionId] = useState<string | null>(null);
   const [targetRefundId, setTargetRefundId] = useState<string | null>(null);
+  const [targetDepositRefundDocNo, setTargetDepositRefundDocNo] = useState<string | null>(null);
   const [quickReceiveMergedJobs, setQuickReceiveMergedJobs] = useState<JobData[]>([]); 
   
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -606,20 +607,57 @@ export const AmisExport: React.FC<AmisExportProps> = ({
             }
         });
         const processedRefunds = new Set<string>();
-        jobs.forEach(j => {
-            // Only include in 'Chi' if it's NOT a receipt (doesn't start with NTTK)
-            if (j.amisDepositRefundDocNo && !j.amisDepositRefundDocNo.startsWith('NTTK') && !processedRefunds.has(j.amisDepositRefundDocNo) && checkDateFilter(j.amisDepositRefundDate)) {
-                processedRefunds.add(j.amisDepositRefundDocNo);
-                const groupJobs = jobs.filter(subJ => subJ.amisDepositRefundDocNo === j.amisDepositRefundDocNo);
-                const savedAmount = groupJobs.find(subJ => subJ.amisDepositRefundAmount !== undefined)?.amisDepositRefundAmount;
-                const totalRefund = savedAmount !== undefined ? savedAmount : groupJobs.reduce((sum, item) => sum + (item.thuCuoc || 0), 0);
-                rows.push({
-                     jobId: j.id, type: 'payment_refund', rowId: `pay-ref-${j.id}`, date: j.amisDepositRefundDate || todayStr, docNo: j.amisDepositRefundDocNo,
-                     objCode: getCustomerCode(j.maKhCuocId || j.customerId), objName: getCustomerName(j.maKhCuocId || j.customerId), desc: j.amisDepositRefundDesc, amount: totalRefund,
-                     reason: 'Chi hoàn cược', paymentContent: j.amisDepositRefundDesc, paymentAccount: '345673979999', paymentBank: 'Ngân hàng TMCP Quân đội',
-                     currency: 'VND', description: j.amisDepositRefundDesc, tkNo: '1388', tkCo: '1121',
+        const pushRefundVoucher = (
+            ownerJob: JobData,
+            docNo: string,
+            refDate: string | undefined,
+            refDesc: string | undefined,
+            custIdOverride?: string
+        ) => {
+            if (!docNo || docNo.startsWith('NTTK') || processedRefunds.has(docNo)) return;
+            if (!checkDateFilter(refDate)) return;
+            processedRefunds.add(docNo);
+
+            let savedAmount: number | undefined = undefined;
+            let calculatedSum = 0;
+
+            jobs.forEach(subJ => {
+                if (subJ.amisDepositRefundDocNo === docNo) {
+                    if (savedAmount === undefined && subJ.amisDepositRefundAmount !== undefined && subJ.amisDepositRefundAmount > 0) {
+                        savedAmount = subJ.amisDepositRefundAmount;
+                    }
+                    calculatedSum += (subJ.thuCuoc || 0);
+                }
+                (subJ.jobDeposits || []).forEach(dep => {
+                    if (dep.amisDepositRefundDocNo === docNo) {
+                        if (savedAmount === undefined && dep.amisDepositRefundAmount !== undefined && dep.amisDepositRefundAmount > 0) {
+                            savedAmount = dep.amisDepositRefundAmount;
+                        }
+                        calculatedSum += (dep.amount || 0);
+                    }
                 });
+            });
+
+            const totalRefund = savedAmount !== undefined ? savedAmount : calculatedSum;
+            const customerRefId = custIdOverride || ownerJob.maKhCuocId || ownerJob.customerId;
+
+            rows.push({
+                jobId: ownerJob.id, type: 'payment_refund', rowId: `pay-ref-${docNo}`, date: refDate || todayStr, docNo,
+                objCode: getCustomerCode(customerRefId), objName: getCustomerName(customerRefId), desc: refDesc, amount: totalRefund,
+                reason: 'Chi hoàn cược', paymentContent: refDesc, paymentAccount: '345673979999', paymentBank: 'Ngân hàng TMCP Quân đội',
+                currency: 'VND', description: refDesc, tkNo: '1388', tkCo: '1121',
+            });
+        };
+
+        jobs.forEach(j => {
+            if (j.amisDepositRefundDocNo && !j.amisDepositRefundDocNo.startsWith('NTTK')) {
+                pushRefundVoucher(j, j.amisDepositRefundDocNo, j.amisDepositRefundDate || j.ngayChiHoan, j.amisDepositRefundDesc);
             }
+            (j.jobDeposits || []).forEach(dep => {
+                if (dep.amisDepositRefundDocNo && !dep.amisDepositRefundDocNo.startsWith('NTTK')) {
+                    pushRefundVoucher(j, dep.amisDepositRefundDocNo, dep.amisDepositRefundDate || dep.dateOut, dep.amisDepositRefundDesc, dep.customerId || j.maKhCuocId || j.customerId);
+                }
+            });
         });
         jobs.forEach(j => {
             if (j.refunds && j.refunds.length > 0) {
@@ -938,12 +976,19 @@ export const AmisExport: React.FC<AmisExportProps> = ({
           if (row.type === 'payment_refund') {
               setQuickReceiveJob(job);
               setQuickReceiveMode('deposit_refund');
-              const matchingJobs = jobs.filter(j => j.id !== job.id && j.amisDepositRefundDocNo === row.docNo && isSameReceiptDate(j.amisDepositRefundDate || j.ngayChiHoan, row.date));
+              setTargetDepositRefundDocNo(row.docNo);
+              const matchingJobs = jobs.filter(j =>
+                  j.id !== job.id && (
+                      j.amisDepositRefundDocNo === row.docNo ||
+                      (j.jobDeposits || []).some(d => d.amisDepositRefundDocNo === row.docNo)
+                  )
+              );
               setQuickReceiveMergedJobs(matchingJobs);
               setIsQuickReceiveOpen(true);
           } else if (row.type === 'refund_overpayment') {
               setQuickReceiveJob(job);
               setQuickReceiveMode('refund_overpayment');
+              setTargetDepositRefundDocNo(null);
               setTargetRefundId(row.refundId); // Pass Refund ID
               const matchingJobs = jobs.filter(j => 
                   j.id !== job.id && 
@@ -1128,8 +1173,28 @@ export const AmisExport: React.FC<AmisExportProps> = ({
           return;
       }
       if (row.type === 'payment_refund') {
-          const matchingJobs = jobs.filter(j => j.amisDepositRefundDocNo === row.docNo || (row.jobId && j.id === row.jobId));
-          const updatedJobs = matchingJobs.map(j => ({ ...j, amisDepositRefundDocNo: '', amisDepositRefundDesc: '', amisDepositRefundDate: '', amisDepositRefundAmount: 0 }));
+          const matchingJobs = jobs.filter(j =>
+              j.amisDepositRefundDocNo === row.docNo ||
+              (j.jobDeposits || []).some(d => d.amisDepositRefundDocNo === row.docNo) ||
+              (row.jobId && j.id === row.jobId)
+          );
+          const updatedJobs = matchingJobs.map(j => {
+              const updated: JobData = { ...j };
+              if (updated.amisDepositRefundDocNo === row.docNo) {
+                  updated.amisDepositRefundDocNo = '';
+                  updated.amisDepositRefundDesc = '';
+                  updated.amisDepositRefundDate = '';
+                  updated.amisDepositRefundAmount = 0;
+              }
+              if (updated.jobDeposits && updated.jobDeposits.length > 0) {
+                  updated.jobDeposits = updated.jobDeposits.map(d =>
+                      d.amisDepositRefundDocNo === row.docNo
+                          ? { ...d, amisDepositRefundDocNo: '', amisDepositRefundDesc: '', amisDepositRefundDate: '', amisDepositRefundAmount: 0 }
+                          : d
+                  );
+              }
+              return updated;
+          });
           if (updatedJobs.length > 0) onUpdateJob(updatedJobs);
           return;
       }
@@ -1711,6 +1776,7 @@ export const AmisExport: React.FC<AmisExportProps> = ({
               customers={customers}
               targetExtensionId={targetExtensionId}
               targetRefundId={targetRefundId} // Pass target Refund ID
+              targetDepositRefundDocNo={targetDepositRefundDocNo}
               allJobs={jobs}
               usedDocNos={customDocNos}
               initialAddedJobs={quickReceiveMergedJobs}
