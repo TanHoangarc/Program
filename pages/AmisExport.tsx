@@ -50,6 +50,7 @@ export const AmisExport: React.FC<AmisExportProps> = ({
   const [filterMonth, setFilterMonth] = useState('');
   const [filterYear, setFilterYear] = useState('');
   const [filterDesc, setFilterDesc] = useState(''); 
+  const [filterInvoiceStatus, setFilterInvoiceStatus] = useState<'all' | 'has_invoice' | 'no_invoice'>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const [currentPage, setCurrentPage] = useState(1);
@@ -131,9 +132,13 @@ export const AmisExport: React.FC<AmisExportProps> = ({
   }, [customReceipts, jobs]);
 
   useEffect(() => {
+    setFilterInvoiceStatus('all');
+  }, [mode]);
+
+  useEffect(() => {
     setSelectedIds(new Set());
     setCurrentPage(1);
-  }, [mode, filterMonth, filterYear, filterDesc]);
+  }, [mode, filterMonth, filterYear, filterDesc, filterInvoiceStatus]);
 
   useEffect(() => {
     const loadTemplate = async () => {
@@ -855,6 +860,11 @@ export const AmisExport: React.FC<AmisExportProps> = ({
             };
         });
         rows = allGeneratedMuaRows.filter(r => checkDateFilter(r.date));
+        if (filterInvoiceStatus === 'has_invoice') {
+            rows = rows.filter(r => Boolean(r.invoiceNo && String(r.invoiceNo).trim() !== ''));
+        } else if (filterInvoiceStatus === 'no_invoice') {
+            rows = rows.filter(r => !r.invoiceNo || String(r.invoiceNo).trim() === '');
+        }
     }
 
     if (filterDesc) {
@@ -871,7 +881,7 @@ export const AmisExport: React.FC<AmisExportProps> = ({
         return new Date(a.date).getTime() - new Date(b.date).getTime();
     });
 
-  }, [jobs, mode, filterMonth, filterYear, filterDesc, customers, customReceipts, lines, lockedIds]); 
+  }, [jobs, mode, filterMonth, filterYear, filterDesc, filterInvoiceStatus, customers, customReceipts, lines, lockedIds]); 
 
   const totalPages = Math.ceil(exportData.length / ITEMS_PER_PAGE);
   const paginatedData = exportData.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE);
@@ -1633,8 +1643,8 @@ export const AmisExport: React.FC<AmisExportProps> = ({
         </div>
         <p className="text-slate-500 ml-11 mb-4">Kết xuất dữ liệu kế toán: <span className="font-bold text-blue-600">{titles[mode]}</span></p>
         
-        <div className="glass-panel p-4 rounded-xl shadow-sm border border-white/40 flex justify-between items-center sticky top-0 z-20">
-           <div className="flex items-center space-x-4">
+        <div className="glass-panel p-4 rounded-xl shadow-sm border border-white/40 flex flex-wrap justify-between items-center gap-3 sticky top-0 z-20">
+           <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center text-slate-500 font-medium"><Filter className="w-4 h-4 mr-2" /> Lọc tháng/năm:</div>
               <select value={filterYear} onChange={(e) => setFilterYear(e.target.value)} className="p-2 glass-input rounded-lg text-sm w-32 focus:ring-0 outline-none font-bold text-blue-700">
                 <option value="">Tất cả</option>
@@ -1644,6 +1654,18 @@ export const AmisExport: React.FC<AmisExportProps> = ({
                 <option value="">Tất cả</option>
                 {MONTHS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
               </select>
+              {mode === 'mua' && (
+                <select
+                  value={filterInvoiceStatus}
+                  onChange={(e) => setFilterInvoiceStatus(e.target.value as 'all' | 'has_invoice' | 'no_invoice')}
+                  className="p-2 glass-input rounded-lg text-sm w-44 focus:ring-0 outline-none font-medium text-teal-700"
+                  title="Lọc phiếu theo trạng thái số hóa đơn"
+                >
+                  <option value="all">Tất cả hóa đơn</option>
+                  <option value="has_invoice">Đã có số hóa đơn</option>
+                  <option value="no_invoice">Chưa có số hóa đơn</option>
+                </select>
+              )}
               <div className="relative">
                   <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                   <input type="text" placeholder="Tìm diễn giải..." value={filterDesc} onChange={(e) => setFilterDesc(e.target.value)} className="pl-9 pr-4 py-2 glass-input rounded-lg text-sm w-48 focus:ring-0 outline-none" />
@@ -1697,6 +1719,7 @@ export const AmisExport: React.FC<AmisExportProps> = ({
                 <th className="px-6 py-3 w-10 text-center">Khóa</th>
                 <th className="px-6 py-3">Ngày CT</th>
                 <th className="px-6 py-3">Số CT</th>
+                {mode === 'mua' && <th className="px-6 py-3">Số HĐ</th>}
                 <th className="px-6 py-3">Mã Đối Tượng</th>
                 <th className="px-6 py-3">Diễn giải</th>
                 <th className="px-6 py-3 text-right">Số tiền</th>
@@ -1716,6 +1739,15 @@ export const AmisExport: React.FC<AmisExportProps> = ({
                       <td className="px-6 py-3 text-center"><button onClick={() => { onToggleLock(row.docNo); const newS = new Set(selectedIds); newS.delete(row.docNo); setSelectedIds(newS); }} className="text-gray-400 hover:text-blue-600">{isLocked ? <Lock className="w-4 h-4 text-orange-500" /> : <Unlock className="w-4 h-4 opacity-30" />}</button></td>
                       <td className="px-6 py-3">{formatDateVN(row.date)}</td>
                       <td className={`px-6 py-3 font-medium ${isLocked ? 'text-gray-600' : 'text-blue-600'}`}>{row.docNo}</td>
+                      {mode === 'mua' && (
+                        <td className="px-6 py-3 whitespace-nowrap">
+                          {row.invoiceNo && String(row.invoiceNo).trim() !== '' ? (
+                            <span className="font-mono text-xs font-semibold text-teal-700">{row.invoiceNo}</span>
+                          ) : (
+                            <span className="text-xs text-amber-600 italic">Chưa có HĐ</span>
+                          )}
+                        </td>
+                      )}
                       <td className="px-6 py-3">{row.objCode}</td>
                       <td className="px-6 py-3 max-w-xs group relative"><div className="flex items-center justify-between"><span className="truncate mr-2" title={row.desc}>{row.desc}</span><button onClick={() => handleCopy(row.desc, `desc-${rowKey}`)} className="text-slate-300 hover:text-blue-500 p-1 opacity-0 group-hover:opacity-100 transition-opacity">{copiedId === `desc-${rowKey}` ? <Check className="w-3 h-3 text-green-500" /> : <Copy className="w-3 h-3" />}</button></div></td>
                       <td className="px-6 py-3 text-right font-medium group relative"><div className="flex items-center justify-end"><span className="mr-2">{formatCurrency(row.amount)}</span><button onClick={() => handleCopy(row.amount.toString(), `amt-${rowKey}`)} className="text-slate-300 hover:text-blue-500 p-1 opacity-0 group-hover:opacity-100 transition-opacity">{copiedId === `amt-${rowKey}` ? <Check className="w-3 h-3 text-green-500" /> : <Copy className="w-3 h-3" />}</button></div></td>
@@ -1724,7 +1756,7 @@ export const AmisExport: React.FC<AmisExportProps> = ({
                    </tr>
                  )})
               ) : (
-                <tr><td colSpan={10} className="px-6 py-12 text-center text-gray-400">Không có dữ liệu phù hợp</td></tr>
+                <tr><td colSpan={11} className="px-6 py-12 text-center text-gray-400">Không có dữ liệu phù hợp</td></tr>
               )}
             </tbody>
           </table>
