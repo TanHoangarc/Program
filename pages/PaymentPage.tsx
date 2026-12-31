@@ -13,7 +13,7 @@ import {
   Calendar, ChevronLeft, ChevronRight, Filter
 } from 'lucide-react';
 import axios from 'axios';
-import { MONTHS, TRANSIT_PORTS } from '../constants';
+import { MONTHS, YEARS, TRANSIT_PORTS } from '../constants';
 import { formatDateVN } from '../utils';
 import { CustomerModal } from '../components/CustomerModal';
 import { useNotification } from '../contexts/NotificationContext';
@@ -39,6 +39,7 @@ const BACKEND_URL = "https://api.kimberry.id.vn";
 // Internal Interface for Convert Modal State
 interface ConvertJobData {
     month: string;
+    year: number;
     booking: string;
     line: string;
     consol: string;
@@ -169,7 +170,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
   // --- CONVERT MODAL STATE ---
   const [isConvertModalOpen, setIsConvertModalOpen] = useState(false);
   const [convertData, setConvertData] = useState<ConvertJobData>({
-      month: '1', booking: '', line: '', consol: '', transit: 'HCM', jobRows: []
+      month: String(new Date().getMonth() + 1), year: new Date().getFullYear(), booking: '', line: '', consol: '', transit: 'HCM', jobRows: []
   });
   const [kmlExtVersion, setKmlExtVersion] = useState<string | null>(null);
   const [isLoadingKml, setIsLoadingKml] = useState(false);
@@ -788,8 +789,17 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
       return false;
   };
 
-  const calcDefaultAmount = (sell: number, customerName: string, customerId?: string) => {
-      return isLongHoang(customerName, customerId) ? sell : Math.round(sell * 1.08);
+  const getConvertVatRate = (targetYear?: number) => {
+      const yr = typeof targetYear === 'number' && !isNaN(targetYear)
+          ? targetYear
+          : new Date().getFullYear();
+      return yr >= 2027 ? 10 : 8;
+  };
+
+  const calcDefaultAmount = (sell: number, customerName: string, customerId?: string, targetYear?: number) => {
+      if (isLongHoang(customerName, customerId)) return sell;
+      const vatRate = getConvertVatRate(targetYear);
+      return Math.round(sell * (1 + vatRate / 100));
   };
 
   const compareSemver = (v1: string, v2: string) => {
@@ -926,7 +936,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                                 const nextSell = item.sell > 0 ? item.sell : existing.sell;
                                 const nextAmount =
                                     item.sell > 0
-                                        ? calcDefaultAmount(nextSell, existing.customerName, existing.customerId)
+                                        ? calcDefaultAmount(nextSell, existing.customerName, existing.customerId, prev.year)
                                         : existing.amount;
                                 return {
                                     ...existing,
@@ -946,7 +956,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                                 cont40: item.cont40,
                                 sell: item.sell,
                                 cost: 0,
-                                amount: item.sell > 0 ? calcDefaultAmount(item.sell, '', '') : 0,
+                                amount: item.sell > 0 ? calcDefaultAmount(item.sell, '', '', prev.year) : 0,
                                 localChargeInvoice: ''
                             };
                         })
@@ -997,8 +1007,10 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
       const initialLine = req.lineCode || '';
       const defaultTransit = ['COSCOHP', 'MSC-HP', 'TSLN'].includes(initialLine) ? 'HPH' : (req.pod || 'HCM');
 
+      const now = new Date();
       setConvertData({
-          month: new Date().getMonth() + 1 + '',
+          month: String(now.getMonth() + 1),
+          year: now.getFullYear(),
           booking: req.booking || '',
           line: initialLine,
           consol: '',
@@ -1082,6 +1094,28 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
       }));
   };
 
+  const handleConvertYearChange = (newYear: number) => {
+      setConvertData(prev => {
+          const oldYear = prev.year;
+          return {
+              ...prev,
+              year: newYear,
+              jobRows: prev.jobRows.map(r => {
+                  if (r.sell > 0 && !isLongHoang(r.customerName, r.customerId)) {
+                      const prevAutoAmount = calcDefaultAmount(r.sell, r.customerName, r.customerId, oldYear);
+                      if (r.amount === 0 || r.amount === prevAutoAmount) {
+                          return {
+                              ...r,
+                              amount: calcDefaultAmount(r.sell, r.customerName, r.customerId, newYear)
+                          };
+                      }
+                  }
+                  return r;
+              })
+          };
+      });
+  };
+
   const handleJobRowCustomerChange = (id: string, customerId: string, customerName: string) => {
       setConvertData(prev => ({
           ...prev,
@@ -1093,7 +1127,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
               const updatedRow = { ...r, customerId, customerName };
 
               if (wasLongHoang !== isNowLongHoang || (updatedRow.amount === 0 && updatedRow.sell > 0)) {
-                  updatedRow.amount = calcDefaultAmount(updatedRow.sell, customerName, customerId);
+                  updatedRow.amount = calcDefaultAmount(updatedRow.sell, customerName, customerId, prev.year);
               }
 
               return updatedRow;
@@ -1109,17 +1143,17 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
               
               const updatedRow = { ...r, [field]: value };
 
-              // LOGIC: Auto-fill Amount (Long Hoang => sell, other customers => sell * 1.08)
+              // LOGIC: Auto-fill Amount (Long Hoang => sell, other customers => sell * (1.08 or 1.10 from 01/01/2027))
               if (field === 'customerName' || field === 'customerId') {
                   const wasLongHoang = isLongHoang(r.customerName, r.customerId);
                   const isNowLongHoang = isLongHoang(updatedRow.customerName, updatedRow.customerId);
                   if (wasLongHoang !== isNowLongHoang || (updatedRow.amount === 0 && updatedRow.sell > 0)) {
-                      updatedRow.amount = calcDefaultAmount(updatedRow.sell, updatedRow.customerName, updatedRow.customerId);
+                      updatedRow.amount = calcDefaultAmount(updatedRow.sell, updatedRow.customerName, updatedRow.customerId, prev.year);
                   }
               }
               
               if (field === 'sell') {
-                  updatedRow.amount = calcDefaultAmount(value, updatedRow.customerName, updatedRow.customerId);
+                  updatedRow.amount = calcDefaultAmount(value, updatedRow.customerName, updatedRow.customerId, prev.year);
               }
 
               return updatedRow;
@@ -1172,6 +1206,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
               ...INITIAL_JOB,
               id: `${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
               month: convertData.month,
+              year: convertData.year || new Date().getFullYear(),
               jobCode: row.jobCode,
               booking: convertData.booking,
               line: convertData.line,
@@ -2425,7 +2460,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                     {/* Common Info Section */}
                     <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm mb-5">
                         <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wide mb-3">Thông tin chung (Booking)</h3>
-                        <div className="grid grid-cols-1 md:grid-cols-6 gap-3">
+                        <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
                             <div className="md:col-span-1">
                                 <label className="block text-[10px] font-bold text-slate-500 mb-1">Tháng</label>
                                 <select 
@@ -2434,6 +2469,16 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                                     onChange={(e) => setConvertData(prev => ({...prev, month: e.target.value}))}
                                 >
                                     {MONTHS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                                </select>
+                            </div>
+                            <div className="md:col-span-1">
+                                <label className="block text-[10px] font-bold text-slate-500 mb-1">Năm</label>
+                                <select 
+                                    className="w-full p-2 bg-slate-50 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-orange-500"
+                                    value={convertData.year}
+                                    onChange={(e) => handleConvertYearChange(Number(e.target.value))}
+                                >
+                                    {YEARS.map(y => <option key={y} value={y}>{y}</option>)}
                                 </select>
                             </div>
                             <div className="md:col-span-2">
@@ -2506,7 +2551,9 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                                         <th className="px-3 py-2 w-20 text-center">40'</th>
                                         <th className="px-3 py-2 w-32 text-right">Sell</th>
                                         <th className="px-3 py-2 w-32 text-right">Cost</th>
-                                        <th className="px-3 py-2 w-32 text-right">Amount</th>
+                                        <th className="px-3 py-2 w-36 text-right">
+                                            Amount <span className="text-[9px] font-semibold text-emerald-600 normal-case">(VAT {getConvertVatRate(convertData.year)}%)</span>
+                                        </th>
                                         <th className="px-3 py-2 w-32">Invoice</th>
                                         <th className="px-3 py-2 w-10 text-center"></th>
                                     </tr>

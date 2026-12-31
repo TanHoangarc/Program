@@ -24,7 +24,7 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
   const [job, setJob] = useState("");
   const [cont20, setCont20] = useState<number | "">("");
   const [cont40, setCont40] = useState<number | "">("");
-  const [vat, setVat] = useState("8");
+  const [vat, setVat] = useState(() => (currentYear >= 2027 ? "10" : "8"));
   const [transit, setTransit] = useState("HCM");
   const [vessel, setVessel] = useState("");
   const [pol, setPol] = useState("");
@@ -236,6 +236,18 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
     return `K${yy}${mm}${amisBillCode}`;
   }, [amisBillCode, matchedJob, selectedYear, selectedMonth]);
 
+  const effectiveYear = useMemo(
+    () => Number(matchedJob?.year || selectedYear || currentYear),
+    [matchedJob?.year, selectedYear, currentYear]
+  );
+
+  useEffect(() => {
+    setVat((prev) => {
+      if (prev === "0") return prev;
+      return effectiveYear >= 2027 ? "10" : "8";
+    });
+  }, [effectiveYear]);
+
   const rows = useMemo(() => {
     if (!job || (!cont20 && !cont40) || !transit) return [];
 
@@ -243,7 +255,6 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
     const c40 = Number(cont40) || 0;
     const vatRate = Number(vat);
 
-    const effectiveYear = Number(matchedJob?.year || selectedYear || currentYear);
     const effectiveMonth = Number(matchedJob?.month || selectedMonth || currentMonth);
     const isHcmAug2026OrLater =
       transit === "HCM" && (effectiveYear > 2026 || (effectiveYear === 2026 && effectiveMonth >= 8));
@@ -267,7 +278,7 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
       unit: "Bộ",
       quantity: 1,
       vat: vatRate,
-      total: doPrice * 1 * (1 + vatRate / 100),
+      total: Math.round(doPrice * 1 * (1 + vatRate / 100)),
       jobCode: displayJobCode,
     });
 
@@ -294,7 +305,7 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
           unit: u,
           quantity: c20,
           vat: vatRate,
-          total: rp * c20 * (1 + vatRate / 100),
+          total: Math.round(rp * c20 * (1 + vatRate / 100)),
           jobCode: displayJobCode,
         });
       };
@@ -333,7 +344,7 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
           unit: u,
           quantity: c40,
           vat: vatRate,
-          total: rp * c40 * (1 + vatRate / 100),
+          total: Math.round(rp * c40 * (1 + vatRate / 100)),
           jobCode: displayJobCode,
         });
       };
@@ -359,6 +370,7 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
     transit,
     job,
     matchedJob,
+    effectiveYear,
     selectedYear,
     selectedMonth,
     currentYear,
@@ -608,8 +620,19 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
                           value={vat} 
                           onChange={e => setVat(e.target.value)}
                         >
-                            <option value="8">8%</option>
-                            <option value="0">0%</option>
+                            {effectiveYear >= 2027 ? (
+                              <>
+                                <option value="10">10%</option>
+                                <option value="8">8%</option>
+                                <option value="0">0%</option>
+                              </>
+                            ) : (
+                              <>
+                                <option value="8">8%</option>
+                                <option value="10">10%</option>
+                                <option value="0">0%</option>
+                              </>
+                            )}
                         </select>
                     </div>
                 </div>
@@ -1116,7 +1139,7 @@ export const AutoDebitNote = ({ jobs, customers, onEditJob }: AutoDebitNoteProps
             matchedJob={matchedJob}
             customer={matchedCustomer}
             rows={rows}
-            vatRate={Number(vat) || 8}
+            vatRate={Number.isNaN(Number(vat)) ? (effectiveYear >= 2027 ? 10 : 8) : Number(vat)}
             initialTaxCode={taxCode || matchedCustomer?.mst || ''}
             initialTaxName={taxName || matchedCustomer?.name || matchedJob?.customerName || ''}
             initialTaxAddress={taxAddress || ''}
