@@ -248,6 +248,39 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
   const [isUploadingKmlCost, setIsUploadingKmlCost] = useState(false);
   const [isDownloadingKmlExt, setIsDownloadingKmlExt] = useState(false);
   const [kmlCostFeedback, setKmlCostFeedback] = useState<{ type: 'info' | 'success' | 'error'; text: string } | null>(null);
+  const [kmlReviewReport, setKmlReviewReport] = useState<{
+    consols: string[];
+    stoppedZeroCost: boolean;
+    stoppedJobCode?: string;
+    stoppedConsol?: string;
+    savedCount: number;
+    totalBookingJobs: number;
+    rows: Array<{
+      jobCode: string;
+      consol: string;
+      inBooking: boolean;
+      oldSell: number;
+      kmlSell: number | null;
+      sellFound: boolean;
+      sellChanged: boolean;
+      oldCost: number;
+      kmlCost: number | null;
+      costFound: boolean;
+      costChanged: boolean;
+      costSource?: string;
+      sellSource?: string;
+      status:
+        | 'updated_both'
+        | 'updated_cost'
+        | 'updated_sell'
+        | 'unchanged'
+        | 'zero_cost_stopped'
+        | 'not_found_kml'
+        | 'unreadable'
+        | 'extra_kml_job';
+    }>;
+  } | null>(null);
+  const [isKmlReviewOpen, setIsKmlReviewOpen] = useState(false);
   const isMountedRef = useRef(true);
 
   const compareSemver = (v1: string, v2: string) => {
@@ -297,6 +330,8 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
   const fetchSingleConsolCostFromKml = (consolCode: string) => {
     return new Promise<{
       ok: boolean;
+      stoppedZeroCost?: boolean;
+      stoppedJobCode?: string;
       error?: string;
       jobs?: Array<{
         jobCode: string;
@@ -333,25 +368,35 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
         settled = true;
         cleanup();
 
+        const rawJobs = Array.isArray(event.data.jobs) ? event.data.jobs : [];
+        const parsedJobs = rawJobs
+          .map((j: any) => ({
+            jobCode: String(j?.jobCode || '').trim(),
+            cost: Math.max(0, Math.round(Number(j?.cost) || 0)),
+            costFound: Boolean(j?.costFound),
+            costSource: String(j?.costSource || ''),
+            sell: Math.max(0, Math.round(Number(j?.sell) || 0)),
+            sellFound: Boolean(j?.sellFound),
+            sellSource: String(j?.sellSource || '')
+          }))
+          .filter((j: { jobCode: string }) => Boolean(j.jobCode));
+
         if (!event.data.ok) {
-          resolve({ ok: false, error: event.data.error || 'Không tải được Cost từ System KML.' });
+          resolve({
+            ok: false,
+            stoppedZeroCost: Boolean(event.data.stoppedZeroCost),
+            stoppedJobCode: String(event.data.stoppedJobCode || ''),
+            error: event.data.error || 'Không tải được Cost từ System KML.',
+            jobs: parsedJobs
+          });
           return;
         }
 
-        const rawJobs = Array.isArray(event.data.jobs) ? event.data.jobs : [];
         resolve({
           ok: true,
-          jobs: rawJobs
-            .map((j: any) => ({
-              jobCode: String(j?.jobCode || '').trim(),
-              cost: Math.max(0, Math.round(Number(j?.cost) || 0)),
-              costFound: Boolean(j?.costFound),
-              costSource: String(j?.costSource || ''),
-              sell: Math.max(0, Math.round(Number(j?.sell) || 0)),
-              sellFound: Boolean(j?.sellFound),
-              sellSource: String(j?.sellSource || '')
-            }))
-            .filter((j: { jobCode: string }) => Boolean(j.jobCode))
+          stoppedZeroCost: Boolean(event.data.stoppedZeroCost),
+          stoppedJobCode: String(event.data.stoppedJobCode || ''),
+          jobs: parsedJobs
         });
       };
 
@@ -403,13 +448,15 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
       setKmlCostFeedback({
         type: 'error',
         text: latestVer
-          ? `Extension hiện tại (v${latestVer}) cần cập nhật lên v${AMIS_EXTENSION_VERSION} để đồng bộ cả VND Cost và VND Sell (Billing POD). Hãy bấm "Cập nhật Ext v${AMIS_EXTENSION_VERSION}", giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions và F5 trang này.`
+          ? `Extension hiện tại (v${latestVer}) cần cập nhật lên v${AMIS_EXTENSION_VERSION} để đọc chính xác VND Cost / VND Sell và dừng khi VND cost = 0. Hãy bấm "Cập nhật Ext v${AMIS_EXTENSION_VERSION}", giải nén đè rồi bấm Tải lại (↻) trên chrome://extensions và F5 trang này.`
           : `Chưa phát hiện Extension nội bộ trên Chrome. Hãy bấm "Tải Ext v${AMIS_EXTENSION_VERSION}", cài vào chrome://extensions rồi F5 trang này.`
       });
       return;
     }
 
     setIsUploadingKmlCost(true);
+    setKmlReviewReport(null);
+    setIsKmlReviewOpen(false);
     setKmlCostFeedback({
       type: 'info',
       text: `Đang truy cập System KML (Shipment) tìm consol_no = ${consolList[0]} để lấy VND Cost & VND Sell (Billing POD)...`
@@ -419,6 +466,8 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
       const scrapedByJobCode = new Map<
         string,
         {
+          jobCode: string;
+          consol: string;
           cost: number;
           costFound: boolean;
           costSource?: string;
@@ -428,6 +477,9 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
         }
       >();
       const errors: string[] = [];
+      let stoppedZeroCost = false;
+      let stoppedJobCode = '';
+      let stoppedConsol = '';
 
       for (let i = 0; i < consolList.length; i++) {
         const cCode = consolList[i];
@@ -438,14 +490,13 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
           });
         }
         const res = await fetchSingleConsolCostFromKml(cCode);
-        if (!res.ok) {
-          errors.push(`${cCode}: ${res.error || 'Lỗi không xác định'}`);
-          continue;
-        }
+
         (res.jobs || []).forEach((item) => {
           const key = item.jobCode.trim().toUpperCase();
           if (key) {
             scrapedByJobCode.set(key, {
+              jobCode: item.jobCode,
+              consol: cCode,
               cost: item.cost,
               costFound: item.costFound,
               costSource: item.costSource,
@@ -455,17 +506,57 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
             });
           }
         });
+
+        const zeroCostItem = (res.jobs || []).find((item) => item.costFound && item.cost === 0);
+        if (res.stoppedZeroCost || zeroCostItem) {
+          stoppedZeroCost = true;
+          stoppedJobCode = res.stoppedJobCode || zeroCostItem?.jobCode || '';
+          stoppedConsol = cCode;
+          break;
+        }
+
+        if (!res.ok) {
+          errors.push(`${cCode}: ${res.error || 'Lỗi không xác định'}`);
+          continue;
+        }
       }
 
       if (!isMountedRef.current) return;
 
-      if (scrapedByJobCode.size === 0) {
+      if (scrapedByJobCode.size === 0 && !stoppedZeroCost) {
         setKmlCostFeedback({
           type: 'error',
           text: errors.length > 0 ? errors.join(' | ') : 'Không đọc được danh sách Job nào từ System KML.'
         });
         return;
       }
+
+      // Build complete review rows for ALL jobs in Booking + any extra jobs returned by KML
+      const bookingJobKeys = new Set<string>();
+      const reviewRows: Array<{
+        jobCode: string;
+        consol: string;
+        inBooking: boolean;
+        oldSell: number;
+        kmlSell: number | null;
+        sellFound: boolean;
+        sellChanged: boolean;
+        oldCost: number;
+        kmlCost: number | null;
+        costFound: boolean;
+        costChanged: boolean;
+        costSource?: string;
+        sellSource?: string;
+        status:
+          | 'updated_both'
+          | 'updated_cost'
+          | 'updated_sell'
+          | 'unchanged'
+          | 'zero_cost_stopped'
+          | 'not_found_kml'
+          | 'unreadable'
+          | 'extra_kml_job';
+      }> = [];
 
       const updatedJobs: JobData[] = [];
       const unmatchedCodes: string[] = [];
@@ -474,26 +565,81 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
 
       booking.jobs.forEach((job) => {
         const key = String(job.jobCode || '').trim().toUpperCase();
+        bookingJobKeys.add(key);
         const hit = scrapedByJobCode.get(key);
+        const oldSell = Math.round(Number(job.sell) || 0);
+        const oldCost = Math.round(Number(job.cost) || 0);
+
         if (!hit) {
           unmatchedCodes.push(job.jobCode);
+          reviewRows.push({
+            jobCode: job.jobCode,
+            consol: job.consol || '',
+            inBooking: true,
+            oldSell,
+            kmlSell: null,
+            sellFound: false,
+            sellChanged: false,
+            oldCost,
+            kmlCost: null,
+            costFound: false,
+            costChanged: false,
+            status: 'not_found_kml'
+          });
           return;
         }
-        const currentSell = Math.round(Number(job.sell) || 0);
-        const kmlSell = Math.max(0, Math.round(Number(hit.sell) || 0));
-        const shouldUpdateSell = hit.sellFound && kmlSell !== currentSell;
 
-        if (!hit.costFound && !shouldUpdateSell) {
+        const kmlSell = hit.sellFound ? Math.max(0, Math.round(Number(hit.sell) || 0)) : null;
+        const kmlCost = hit.costFound ? Math.max(0, Math.round(Number(hit.cost) || 0)) : null;
+        const isZeroCostHit = hit.costFound && kmlCost === 0;
+        const sellChanged = hit.sellFound && kmlSell !== null && kmlSell !== oldSell;
+        const costChanged = hit.costFound && kmlCost !== null && kmlCost !== oldCost;
+
+        if (stoppedZeroCost) {
+          reviewRows.push({
+            jobCode: job.jobCode,
+            consol: hit.consol || job.consol || '',
+            inBooking: true,
+            oldSell,
+            kmlSell,
+            sellFound: hit.sellFound,
+            sellChanged,
+            oldCost,
+            kmlCost,
+            costFound: hit.costFound,
+            costChanged,
+            costSource: hit.costSource,
+            sellSource: hit.sellSource,
+            status: isZeroCostHit ? 'zero_cost_stopped' : 'unchanged'
+          });
+          return;
+        }
+
+        if (!hit.costFound && !sellChanged) {
           unreadableCostCodes.push(job.jobCode);
+          reviewRows.push({
+            jobCode: job.jobCode,
+            consol: hit.consol || job.consol || '',
+            inBooking: true,
+            oldSell,
+            kmlSell,
+            sellFound: hit.sellFound,
+            sellChanged: false,
+            oldCost,
+            kmlCost,
+            costFound: false,
+            costChanged: false,
+            costSource: hit.costSource,
+            sellSource: hit.sellSource,
+            status: 'unreadable'
+          });
           return;
         }
 
-        const nextCost = hit.costFound
-          ? Math.max(0, Math.round(Number(hit.cost) || 0))
-          : Math.max(0, Math.round(Number(job.cost) || 0));
-        const nextSell = shouldUpdateSell ? kmlSell : currentSell;
+        const nextCost = hit.costFound && kmlCost !== null ? kmlCost : oldCost;
+        const nextSell = sellChanged && kmlSell !== null ? kmlSell : oldSell;
 
-        if (shouldUpdateSell) {
+        if (sellChanged) {
           sellUpdatedCodes.push(job.jobCode);
         }
 
@@ -503,9 +649,84 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
           sell: nextSell,
           profit: nextSell - nextCost
         });
+
+        reviewRows.push({
+          jobCode: job.jobCode,
+          consol: hit.consol || job.consol || '',
+          inBooking: true,
+          oldSell,
+          kmlSell,
+          sellFound: hit.sellFound,
+          sellChanged,
+          oldCost,
+          kmlCost,
+          costFound: hit.costFound,
+          costChanged,
+          costSource: hit.costSource,
+          sellSource: hit.sellSource,
+          status:
+            costChanged && sellChanged
+              ? 'updated_both'
+              : costChanged
+                ? 'updated_cost'
+                : sellChanged
+                  ? 'updated_sell'
+                  : 'unchanged'
+        });
       });
 
+      // Append any extra jobs returned by KML that were not in this Booking
+      scrapedByJobCode.forEach((hit, key) => {
+        if (bookingJobKeys.has(key)) return;
+        const kmlSell = hit.sellFound ? Math.max(0, Math.round(Number(hit.sell) || 0)) : null;
+        const kmlCost = hit.costFound ? Math.max(0, Math.round(Number(hit.cost) || 0)) : null;
+        const isZeroCostHit = hit.costFound && kmlCost === 0;
+        reviewRows.push({
+          jobCode: hit.jobCode,
+          consol: hit.consol || '',
+          inBooking: false,
+          oldSell: 0,
+          kmlSell,
+          sellFound: hit.sellFound,
+          sellChanged: false,
+          oldCost: 0,
+          kmlCost,
+          costFound: hit.costFound,
+          costChanged: false,
+          costSource: hit.costSource,
+          sellSource: hit.sellSource,
+          status: isZeroCostHit ? 'zero_cost_stopped' : 'extra_kml_job'
+        });
+      });
+
+      // STOP ALL immediately if VND cost = 0 was detected — do NOT update any job
+      if (stoppedZeroCost) {
+        setKmlReviewReport({
+          consols: consolList,
+          stoppedZeroCost: true,
+          stoppedJobCode,
+          stoppedConsol,
+          savedCount: 0,
+          totalBookingJobs: booking.jobs.length,
+          rows: reviewRows
+        });
+        setIsKmlReviewOpen(true);
+        setKmlCostFeedback({
+          type: 'error',
+          text: `Đã dừng tất cả: Job ${stoppedJobCode || '(không rõ)'} (Consol ${stoppedConsol}) có VND cost = 0 tại Billing POD. Chưa cập nhật dữ liệu nào vào Booking.`
+        });
+        return;
+      }
+
       if (updatedJobs.length === 0) {
+        setKmlReviewReport({
+          consols: consolList,
+          stoppedZeroCost: false,
+          savedCount: 0,
+          totalBookingJobs: booking.jobs.length,
+          rows: reviewRows
+        });
+        setIsKmlReviewOpen(true);
         const reasonParts: string[] = [];
         if (unreadableCostCodes.length > 0) {
           reasonParts.push(`Chưa đọc được dòng "VND cost:" trong Billing POD cho ${unreadableCostCodes.join(', ')}`);
@@ -521,6 +742,15 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
       }
 
       onBatchUpdateJobs(updatedJobs);
+
+      setKmlReviewReport({
+        consols: consolList,
+        stoppedZeroCost: false,
+        savedCount: updatedJobs.length,
+        totalBookingJobs: booking.jobs.length,
+        rows: reviewRows
+      });
+      setIsKmlReviewOpen(true);
 
       const totalUpdatedCost = updatedJobs.reduce((sum, j) => sum + (j.cost || 0), 0);
       const notes: string[] = [];
@@ -1248,14 +1478,26 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
               )}
               <span className="break-words">{kmlCostFeedback.text}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setKmlCostFeedback(null)}
-              className="p-0.5 rounded hover:bg-black/5 shrink-0"
-              aria-label="Đóng thông báo"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {kmlReviewReport && (
+                <button
+                  type="button"
+                  onClick={() => setIsKmlReviewOpen(true)}
+                  className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-white/90 text-indigo-700 border border-indigo-200 hover:bg-indigo-50 transition-colors flex items-center gap-1"
+                >
+                  <Eye className="w-3 h-3" />
+                  <span>Xem đối chiếu ({kmlReviewReport.rows.length} Job)</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setKmlCostFeedback(null)}
+                className="p-0.5 rounded hover:bg-black/5 shrink-0"
+                aria-label="Đóng thông báo"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -1747,6 +1989,225 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({ booking,
 
       </div>
       
+      {/* ================= KML UPLOAD COST COMPARISON MODAL ================= */}
+      {isKmlReviewOpen && kmlReviewReport && (
+        <div className="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/75 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
+            <div
+              className={`px-5 py-3.5 border-b flex items-center justify-between gap-3 shrink-0 ${
+                kmlReviewReport.stoppedZeroCost
+                  ? 'bg-red-50 border-red-200'
+                  : 'bg-indigo-50 border-indigo-200'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3
+                    className={`text-sm font-bold flex items-center gap-2 ${
+                      kmlReviewReport.stoppedZeroCost ? 'text-red-800' : 'text-indigo-900'
+                    }`}
+                  >
+                    {kmlReviewReport.stoppedZeroCost ? (
+                      <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                    ) : (
+                      <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                    )}
+                    <span>
+                      {kmlReviewReport.stoppedZeroCost
+                        ? 'Đã dừng Upload Cost (Phát hiện VND Cost = 0)'
+                        : 'Bảng Đối Chiếu Kết Quả Upload Cost (Billing POD)'}
+                    </span>
+                  </h3>
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                    Booking: {booking.bookingId}
+                  </span>
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-white border border-indigo-200 text-indigo-700">
+                    Consol: {kmlReviewReport.consols.join(', ')}
+                  </span>
+                </div>
+                <p
+                  className={`text-xs mt-1 ${
+                    kmlReviewReport.stoppedZeroCost ? 'text-red-700 font-medium' : 'text-slate-600'
+                  }`}
+                >
+                  {kmlReviewReport.stoppedZeroCost
+                    ? `Dừng ngay tại Job ${kmlReviewReport.stoppedJobCode || '(không rõ)'} vì VND cost = 0 trên Billing POD. Hệ thống chưa lưu thay đổi nào.`
+                    : `Đã đối chiếu ${kmlReviewReport.rows.length} dòng Job (lưu cập nhật ${kmlReviewReport.savedCount}/${kmlReviewReport.totalBookingJobs} Job trong Booking). Hãy kiểm tra lại VND Sell và VND Cost bên dưới.`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsKmlReviewOpen(false)}
+                className="p-1.5 rounded-full hover:bg-white/80 text-slate-500 hover:text-red-600 transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-auto p-4 bg-slate-50/60 custom-scrollbar">
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead className="bg-slate-100 text-slate-600 font-bold uppercase text-[10px] tracking-wider border-b border-slate-200 sticky top-0 z-10">
+                    <tr>
+                      <th className="px-3 py-2.5 text-center w-10">#</th>
+                      <th className="px-3 py-2.5">Job Code</th>
+                      <th className="px-3 py-2.5 text-right">Sell cũ (HT)</th>
+                      <th className="px-3 py-2.5 text-right bg-blue-50/70 text-blue-800">VND Sell (KML)</th>
+                      <th className="px-3 py-2.5 text-right">Cost cũ (HT)</th>
+                      <th className="px-3 py-2.5 text-right bg-emerald-50/70 text-emerald-800">VND Cost (KML)</th>
+                      <th className="px-3 py-2.5 text-center">Trạng thái</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {kmlReviewReport.rows.map((row, idx) => {
+                      const isZeroRow = row.status === 'zero_cost_stopped';
+                      return (
+                        <tr
+                          key={`${row.jobCode}-${idx}`}
+                          className={
+                            isZeroRow
+                              ? 'bg-red-50/90'
+                              : !row.inBooking
+                                ? 'bg-amber-50/40'
+                                : 'hover:bg-slate-50/80'
+                          }
+                        >
+                          <td className="px-3 py-2.5 text-center text-slate-400 font-mono">{idx + 1}</td>
+                          <td className="px-3 py-2.5">
+                            <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                              <span>{row.jobCode}</span>
+                              {!row.inBooking && (
+                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 font-bold uppercase">
+                                  Ngoài Booking
+                                </span>
+                              )}
+                            </div>
+                            {row.consol && <div className="text-[10px] text-slate-400">{row.consol}</div>}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-slate-500">
+                            {row.inBooking ? formatMoney(row.oldSell) : '—'}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono bg-blue-50/30">
+                            {row.sellFound && row.kmlSell !== null ? (
+                              <span
+                                className={`font-bold ${
+                                  row.sellChanged ? 'text-blue-700 underline decoration-blue-300' : 'text-slate-800'
+                                }`}
+                              >
+                                {formatMoney(row.kmlSell)}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 italic">Chưa đọc</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-slate-500">
+                            {row.inBooking ? formatMoney(row.oldCost) : '—'}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono bg-emerald-50/30">
+                            {row.costFound && row.kmlCost !== null ? (
+                              <span
+                                className={`font-bold ${
+                                  row.kmlCost === 0
+                                    ? 'text-red-600'
+                                    : row.costChanged
+                                      ? 'text-emerald-700 underline decoration-emerald-300'
+                                      : 'text-slate-800'
+                                }`}
+                              >
+                                {formatMoney(row.kmlCost)}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 italic">Chưa đọc</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-center">
+                            {row.status === 'zero_cost_stopped' && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-700 border border-red-300">
+                                VND Cost = 0 (Đã dừng)
+                              </span>
+                            )}
+                            {row.status === 'updated_both' && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-700 border border-indigo-200">
+                                Cập nhật Cost &amp; Sell
+                              </span>
+                            )}
+                            {row.status === 'updated_cost' && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-700 border border-emerald-200">
+                                Đã cập nhật Cost
+                              </span>
+                            )}
+                            {row.status === 'updated_sell' && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-700 border border-blue-200">
+                                Đã đồng bộ Sell
+                              </span>
+                            )}
+                            {row.status === 'unchanged' && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                                {kmlReviewReport.stoppedZeroCost ? 'Chưa lưu' : 'Khớp / Không đổi'}
+                              </span>
+                            )}
+                            {row.status === 'not_found_kml' && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-700 border border-amber-200">
+                                {kmlReviewReport.stoppedZeroCost ? 'Chưa quét tới' : 'Chưa thấy trên KML'}
+                              </span>
+                            )}
+                            {row.status === 'unreadable' && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700 border border-rose-200">
+                                Không đọc được
+                              </span>
+                            )}
+                            {row.status === 'extra_kml_job' && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                                Có trên KML
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot className="bg-slate-100 font-bold text-xs border-t-2 border-slate-200">
+                    <tr>
+                      <td colSpan={2} className="px-3 py-2.5 text-right text-slate-700 uppercase">
+                        Tổng Cộng ({kmlReviewReport.rows.length} dòng):
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-slate-600">
+                        {formatMoney(kmlReviewReport.rows.reduce((s, r) => s + (r.inBooking ? r.oldSell : 0), 0))}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-blue-700 bg-blue-50/50">
+                        {formatMoney(kmlReviewReport.rows.reduce((s, r) => s + (r.kmlSell || 0), 0))}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-slate-600">
+                        {formatMoney(kmlReviewReport.rows.reduce((s, r) => s + (r.inBooking ? r.oldCost : 0), 0))}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-emerald-700 bg-emerald-50/50">
+                        {formatMoney(kmlReviewReport.rows.reduce((s, r) => s + (r.kmlCost || 0), 0))}
+                      </td>
+                      <td className="px-3 py-2.5"></td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-white flex items-center justify-between gap-3 shrink-0">
+              <div className="text-[11px] text-slate-500">
+                {kmlReviewReport.stoppedZeroCost
+                  ? 'Hãy kiểm tra lại Billing POD trên KML cho dòng màu đỏ rồi chạy lại Upload Cost.'
+                  : 'Các dòng gạch chân màu xanh là giá trị đã được đồng bộ mới từ Billing POD.'}
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsKmlReviewOpen(false)}
+                className="px-4 py-2 rounded-lg text-xs font-bold bg-slate-800 text-white hover:bg-slate-900 shadow-sm transition-colors"
+              >
+                Đã đối chiếu xong
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ================= FILE PREVIEW ================= */}
       {previewFileUrl && (
           <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/80 backdrop-blur-sm p-4">

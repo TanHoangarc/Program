@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export const AMIS_EXTENSION_VERSION = '1.7.1';
+export const AMIS_EXTENSION_VERSION = '1.7.2';
 export const AMIS_VOUCHER_URL = 'https://actapp.misa.vn/app/SA/SAVoucher';
 export const KML_DESKTOP_URL = 'http://kml.kimberryline.com/desktop/index';
 export const UVN_DESKTOP_URL = 'http://uvn.longmerchant-in.com/desktop';
@@ -1012,6 +1012,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
         const detailedJobs = [];
         const totalJobs = baseItems.length;
+        let stoppedZeroCost = false;
+        let stoppedJobCode = '';
 
         for (let idx = 0; idx < totalJobs; idx++) {
           const item = baseItems[idx];
@@ -1031,6 +1033,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             .catch(() => {});
 
           let jobTab = null;
+          let hitZeroCostThisJob = false;
+          let hitZeroCostCode = jobCode;
           try {
             if (editUrl) {
               jobTab = await chrome.tabs.create({ url: editUrl, active: true });
@@ -1063,18 +1067,26 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               );
 
               if (scraped && scraped.ok) {
+                const resolvedCode = scraped.jobCode || jobCode;
+                const resolvedCost = Number(scraped.cost) || 0;
+                const resolvedCostFound = Boolean(scraped.costFound);
                 detailedJobs.push({
-                  jobCode: scraped.jobCode || jobCode,
+                  jobCode: resolvedCode,
                   cont20: Number(scraped.cont20) || 0,
                   cont40: Number(scraped.cont40) || 0,
                   sell: Number(scraped.sell) || 0,
                   sellFound: Boolean(scraped.sellFound),
-                  cost: Number(scraped.cost) || 0,
-                  costFound: Boolean(scraped.costFound),
+                  cost: resolvedCost,
+                  costFound: resolvedCostFound,
                   rawBoxInfo: scraped.rawBoxInfo || '',
                   sellSource: scraped.sellSource || '',
                   costSource: scraped.costSource || ''
                 });
+
+                if (mode === 'booking_cost' && resolvedCostFound && resolvedCost === 0) {
+                  hitZeroCostThisJob = true;
+                  hitZeroCostCode = resolvedCode;
+                }
               } else {
                 detailedJobs.push({
                   jobCode,
@@ -1121,6 +1133,46 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               await chrome.tabs.remove(jobTab.id).catch(() => {});
             }
           }
+
+          if (hitZeroCostThisJob) {
+            stoppedZeroCost = true;
+            stoppedJobCode = hitZeroCostCode;
+            const stopMsg =
+              'DỪNG UPLOAD COST: Job ' +
+              stoppedJobCode +
+              ' (Consol ' +
+              consol +
+              ') có VND cost = 0 tại Billing POD!';
+            notifyProgress(stopMsg);
+            chrome.tabs
+              .sendMessage(targetTab.id, {
+                type: 'KML_UPDATE_HUD',
+                text: stopMsg,
+                percent: 100,
+                keepVisible: false
+              })
+              .catch(() => {});
+            break;
+          }
+        }
+
+        if (stoppedZeroCost) {
+          await switchBackToKimberry();
+          sendResponse({
+            ok: false,
+            stoppedZeroCost: true,
+            stoppedJobCode,
+            consol,
+            jobCodes,
+            jobs: detailedJobs,
+            error:
+              'Đã dừng tất cả: Job ' +
+              stoppedJobCode +
+              ' (Consol ' +
+              consol +
+              ') có giá trị VND cost = 0 trên Billing POD.'
+          });
+          return;
         }
 
         chrome.tabs
@@ -1128,7 +1180,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             type: 'KML_UPDATE_HUD',
             text:
               mode === 'booking_cost'
-                ? 'Hoàn tất đọc VND Cost cho ' + detailedJobs.length + ' Job từ KML! Đang quay lại Kimberry...'
+                ? 'Hoàn tất đọc VND Cost & VND Sell cho ' + detailedJobs.length + ' Job từ KML! Đang quay lại Kimberry...'
                 : 'Hoàn tất tải ' + detailedJobs.length + ' Job từ KML! Đang quay lại Kimberry...',
             percent: 100,
             keepVisible: false
@@ -1429,6 +1481,8 @@ const BRIDGE_JS = `(() => {
                 type: 'KIMBERRY_KML_LOAD_RESULT',
                 requestId,
                 ok: !runtimeErr && Boolean(response && response.ok),
+                stoppedZeroCost: Boolean(response && response.stoppedZeroCost),
+                stoppedJobCode: response && response.stoppedJobCode ? response.stoppedJobCode : '',
                 consol: response && response.consol ? response.consol : '',
                 jobCodes: response && Array.isArray(response.jobCodes) ? response.jobCodes : [],
                 jobs: response && Array.isArray(response.jobs) ? response.jobs : [],
@@ -3626,12 +3680,156 @@ const KML_LOADER_JS = `(() => {
       const tabLis = Array.from(tabsWrap.querySelectorAll('.tabs-header ul.tabs > li'));
       const tabLi = tabEl ? tabEl.closest('li') : tabLis.find((li) => li.classList.contains('tabs-selected'));
       const tabIdx = tabLi ? tabLis.indexOf(tabLi) : -1;
-      const panels = Array.from(tabsWrap.querySelectorAll(':scope > .tabs-panels > .panel'));
-      if (tabIdx >= 0 && panels[tabIdx]) return panels[tabIdx];
+      let panels = Array.from(tabsWrap.querySelectorAll(':scope > .tabs-panels > .panel'));
+      if (panels.length === 0) {
+        const panelsWrap = tabsWrap.querySelector('.tabs-panels');
+        if (panelsWrap) {
+          panels = Array.from(panelsWrap.children).filter((ch) => ch.classList && ch.classList.contains('panel'));
+        }
+      }
+      if (tabIdx >= 0 && panels[tabIdx]) {
+        return isVisible(panels[tabIdx]) ? panels[tabIdx] : null;
+      }
       const visiblePanel = panels.find((p) => isVisible(p));
       if (visiblePanel) return visiblePanel;
+      return null;
     }
     return doc.body;
+  }
+
+  function isTabSelected(tabEl) {
+    if (!tabEl) return false;
+    const li = tabEl.closest('li');
+    if (!li) return true;
+    return li.classList.contains('tabs-selected');
+  }
+
+  function isPureNumericText(raw) {
+    const s = String(raw || '').replace(/\\u00a0/g, ' ').trim();
+    if (!s) return false;
+    return /^[+-]?\\d[\\d,.]*(?:\\s*vnd)?$/i.test(s);
+  }
+
+  function isInsideDatagridGridArea(el) {
+    if (!el || !el.closest) return false;
+    return Boolean(el.closest('.datagrid-body, .datagrid-header'));
+  }
+
+  function extractExactBillingPodMetric(panelEl, metric) {
+    const roots = getPanelSearchRoots(panelEl);
+    if (roots.length === 0) return null;
+
+    const exactLabels =
+      metric === 'cost'
+        ? new Set(['vnd cost', 'cost vnd', 'cost(vnd)', 'cost (vnd)', 'vnd_cost', 'vnd-cost', 'total cost(vnd)', 'total vnd cost'])
+        : new Set(['vnd sell', 'sell vnd', 'sell(vnd)', 'sell (vnd)', 'vnd_sell', 'vnd-sell', 'total sell(vnd)', 'total vnd sell']);
+
+    const exactPattern1 =
+      metric === 'cost'
+        ? /(?:^|[^a-z])vnd\\s*[-_:/]?\\s*cost\\s*[:=：]\\s*([+-]?\\d[\\d,.]*)/i
+        : /(?:^|[^a-z])vnd\\s*[-_:/]?\\s*sell\\s*[:=：]\\s*([+-]?\\d[\\d,.]*)/i;
+    const exactPattern2 =
+      metric === 'cost'
+        ? /(?:^|[^a-z])vnd\\s+cost\\s+([+-]?\\d[\\d,.]*)/i
+        : /(?:^|[^a-z])vnd\\s+sell\\s+([+-]?\\d[\\d,.]*)/i;
+    const exactPattern3 =
+      metric === 'cost'
+        ? /(?:^|[^a-z])cost\\s*\\(\\s*vnd\\s*\\)\\s*[:=：]?\\s*([+-]?\\d[\\d,.]*)/i
+        : /(?:^|[^a-z])sell\\s*\\(\\s*vnd\\s*\\)\\s*[:=：]?\\s*([+-]?\\d[\\d,.]*)/i;
+
+    // Tier 1A: Exact label element outside datagrid body/header
+    for (const root of roots) {
+      const labelEls = Array.from(root.querySelectorAll('td, th, label, span, div, p, b, strong')).filter((el) => {
+        if (!isVisible(el) || isInsideDatagridGridArea(el)) return false;
+        const t = normalizeText(el.innerText || el.textContent).replace(/[:：]+$/g, '').trim();
+        return t.length > 0 && t.length <= 32 && exactLabels.has(t);
+      });
+
+      for (const lbl of labelEls) {
+        // 1. Direct next text node (e.g. <b>VND cost:</b> 20082108.00)
+        let nextNode = lbl.nextSibling;
+        while (nextNode && nextNode.nodeType === 3 && !String(nextNode.textContent || '').trim()) {
+          nextNode = nextNode.nextSibling;
+        }
+        if (nextNode && nextNode.nodeType === 3 && isPureNumericText(nextNode.textContent)) {
+          const n = parseKmlNumber(nextNode.textContent);
+          if (isFinite(n)) return { value: Math.round(n), source: 'exact_label_textnode', exact: true };
+        }
+
+        // 2. Direct nextElementSibling ONLY if it holds a pure numeric value (never another label like "USD total cost:")
+        const nextEl = lbl.nextElementSibling;
+        if (nextEl && isVisible(nextEl)) {
+          const inp = nextEl.tagName === 'INPUT' ? nextEl : nextEl.querySelector('input:not([type="hidden"])');
+          const valStr = inp ? inp.value : nextEl.innerText || nextEl.textContent;
+          if (isPureNumericText(valStr)) {
+            const n = parseKmlNumber(valStr);
+            if (isFinite(n)) return { value: Math.round(n), source: 'exact_label_sibling', exact: true };
+          }
+        }
+
+        // 3. Same parent container with exact "VND cost: <num>" text
+        const parentEl = lbl.parentElement;
+        if (parentEl && !isInsideDatagridGridArea(parentEl)) {
+          const pTxt = String(parentEl.innerText || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+          if (pTxt.length <= 160) {
+            const pm = pTxt.match(exactPattern1) || pTxt.match(exactPattern2) || pTxt.match(exactPattern3);
+            if (pm && pm[1]) {
+              const n = parseKmlNumber(pm[1]);
+              if (isFinite(n)) return { value: Math.round(n), source: 'exact_label_parent', exact: true };
+            }
+          }
+        }
+
+        // 4. Table cell sibling ONLY if the cell itself only contains the label (not label + value)
+        const hostCell = lbl.closest('td, th');
+        if (hostCell && hostCell !== lbl) {
+          const cellLabel = normalizeText(hostCell.innerText || hostCell.textContent).replace(/[:：]+$/g, '').trim();
+          if (exactLabels.has(cellLabel) && hostCell.nextElementSibling && isVisible(hostCell.nextElementSibling)) {
+            const cellNext = hostCell.nextElementSibling;
+            const inp = cellNext.tagName === 'INPUT' ? cellNext : cellNext.querySelector('input:not([type="hidden"])');
+            const valStr = inp ? inp.value : cellNext.innerText || cellNext.textContent;
+            if (isPureNumericText(valStr)) {
+              const n = parseKmlNumber(valStr);
+              if (isFinite(n)) return { value: Math.round(n), source: 'exact_td_sibling', exact: true };
+            }
+          }
+        }
+      }
+    }
+
+    // Tier 1B: Summary strip / footer / table outside datagrid body/header containing exact "VND cost: <num>"
+    for (const root of roots) {
+      const candidates = Array.from(
+        root.querySelectorAll('.panel-footer, .datagrid-pager, footer, tr, p, div, span, td, table')
+      ).filter((el) => {
+        if (!isVisible(el) || isInsideDatagridGridArea(el)) return false;
+        const txt = String(el.innerText || '').trim();
+        if (txt.length < 8 || txt.length > 900) return false;
+        const low = txt.toLowerCase();
+        return low.includes('vnd') && low.includes(metric);
+      });
+
+      // Prefer summary blocks containing "vnd profit" or "usd total" first, then smallest element
+      candidates.sort((a, b) => {
+        const aTxt = String(a.innerText || '').toLowerCase();
+        const bTxt = String(b.innerText || '').toLowerCase();
+        const aScore = (aTxt.includes('vnd profit') || aTxt.includes('usd total') ? 0 : 1);
+        const bScore = (bTxt.includes('vnd profit') || bTxt.includes('usd total') ? 0 : 1);
+        if (aScore !== bScore) return aScore - bScore;
+        return aTxt.length - bTxt.length;
+      });
+
+      for (const el of candidates) {
+        const raw = String(el.innerText || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ');
+        const m = raw.match(exactPattern1) || raw.match(exactPattern2) || raw.match(exactPattern3);
+        if (m && m[1]) {
+          const n = parseKmlNumber(m[1]);
+          if (isFinite(n)) return { value: Math.round(n), source: 'exact_summary_strip', exact: true };
+        }
+      }
+    }
+
+    return null;
   }
 
   function getPanelSearchRoots(panelEl) {
@@ -3655,6 +3853,7 @@ const KML_LOADER_JS = `(() => {
   }
 
   function isPanelStillLoading(panelEl) {
+    if (!panelEl) return true;
     const roots = getPanelSearchRoots(panelEl);
     for (const root of roots) {
       if (Array.from(root.querySelectorAll('.datagrid-mask, .datagrid-mask-msg, .panel-loading')).some(isVisible)) {
@@ -3720,49 +3919,24 @@ const KML_LOADER_JS = `(() => {
   }
 
   function extractBillingPodVndSell(panelEl) {
+    const exactHit = extractExactBillingPodMetric(panelEl, 'sell');
+    if (exactHit && isFinite(exactHit.value)) {
+      return exactHit;
+    }
+
     const roots = getPanelSearchRoots(panelEl);
 
-    // ===== STRATEGY 1: Labeled input / adjacent cell / summary strip matching "VND sell" =====
+    // ===== STRATEGY 1 (Fallback): Summary strip / footer / pager outside datagrid body/header =====
     for (const root of roots) {
-      // 1a. Label + sibling input/cell explicitly saying "VND sell" or "Sell(VND)"
-      const labelEls = Array.from(root.querySelectorAll('td, th, label, span, div, p')).filter((el) => {
-        if (!isVisible(el)) return false;
-        const t = normalizeText(el.innerText || el.textContent);
-        if (t.length > 40) return false;
-        return (
-          t === 'vnd sell' ||
-          t === 'sell vnd' ||
-          t === 'sell(vnd)' ||
-          t === 'sell (vnd)' ||
-          t === 'vnd_sell' ||
-          t === 'vnd-sell' ||
-          t === 'total sell(vnd)' ||
-          t === 'total vnd sell'
-        );
-      });
-      for (const lbl of labelEls) {
-        const sib = lbl.nextElementSibling;
-        if (sib) {
-          const inp = sib.tagName === 'INPUT' ? sib : sib.querySelector('input:not([type="hidden"])');
-          const valStr = inp ? inp.value : sib.innerText || sib.textContent;
-          const n = parseKmlNumber(valStr);
-          if (isFinite(n)) {
-            return { value: Math.round(n), source: 'label_sibling' };
-          }
-        }
-      }
-
-      // 1b. Summary strip / footer / toolbar / panel header text containing both "VND" and "sell"
       const summaryCandidates = Array.from(
         root.querySelectorAll('.datagrid-toolbar, .panel-footer, .panel-header, .datagrid-pager, footer, p, div, span, td')
       ).filter((el) => {
-        if (!isVisible(el)) return false;
+        if (!isVisible(el) || isInsideDatagridGridArea(el)) return false;
         const txt = String(el.innerText || '').trim();
         if (txt.length < 6 || txt.length > 500) return false;
         const low = txt.toLowerCase();
         return low.includes('vnd') && low.includes('sell');
       });
-      // Smallest / most specific matching strip first
       summaryCandidates.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
       for (const el of summaryCandidates) {
         const hit = extractVndFromSellSegment(el.innerText || '');
@@ -4005,43 +4179,19 @@ const KML_LOADER_JS = `(() => {
   }
 
   function extractBillingPodVndCost(panelEl) {
+    const exactHit = extractExactBillingPodMetric(panelEl, 'cost');
+    if (exactHit && isFinite(exactHit.value)) {
+      return exactHit;
+    }
+
     const roots = getPanelSearchRoots(panelEl);
 
-    // ===== STRATEGY 1: Labeled input / adjacent cell / summary strip matching "VND cost" =====
+    // ===== STRATEGY 1 (Fallback): Summary strip / footer / pager outside datagrid body/header =====
     for (const root of roots) {
-      // 1a. Label + sibling input/cell explicitly saying "VND cost" or "VND cost:"
-      const labelEls = Array.from(root.querySelectorAll('td, th, label, span, div, p, b, strong')).filter((el) => {
-        if (!isVisible(el)) return false;
-        const t = normalizeText(el.innerText || el.textContent).replace(/[:：]+$/g, '').trim();
-        if (t.length > 40) return false;
-        return (
-          t === 'vnd cost' ||
-          t === 'cost vnd' ||
-          t === 'cost(vnd)' ||
-          t === 'cost (vnd)' ||
-          t === 'vnd_cost' ||
-          t === 'vnd-cost' ||
-          t === 'total cost(vnd)' ||
-          t === 'total vnd cost'
-        );
-      });
-      for (const lbl of labelEls) {
-        const sib = lbl.nextElementSibling || (lbl.closest('td, th') ? lbl.closest('td, th').nextElementSibling : null);
-        if (sib) {
-          const inp = sib.tagName === 'INPUT' ? sib : sib.querySelector('input:not([type="hidden"])');
-          const valStr = inp ? inp.value : sib.innerText || sib.textContent;
-          const n = parseKmlNumber(valStr);
-          if (isFinite(n)) {
-            return { value: Math.round(n), source: 'label_sibling' };
-          }
-        }
-      }
-
-      // 1b. Summary strip / footer / table / div containing both "VND" and "cost"
       const summaryCandidates = Array.from(
         root.querySelectorAll('.datagrid-toolbar, .panel-footer, .panel-header, .datagrid-pager, footer, tr, p, div, span, td, table')
       ).filter((el) => {
-        if (!isVisible(el)) return false;
+        if (!isVisible(el) || isInsideDatagridGridArea(el)) return false;
         const txt = String(el.innerText || '').trim();
         if (txt.length < 6 || txt.length > 800) return false;
         const low = txt.toLowerCase();
@@ -4058,7 +4208,7 @@ const KML_LOADER_JS = `(() => {
 
     // ===== STRATEGY 2: Summary tables (VND cost column OR Currency x Cost matrix OR Cost row x VND column) =====
     for (const root of roots) {
-      const tables = Array.from(root.querySelectorAll('table')).filter(isVisible);
+      const tables = Array.from(root.querySelectorAll('table')).filter((t) => isVisible(t) && !isInsideDatagridGridArea(t));
       for (const tbl of tables) {
         const rows = Array.from(tbl.querySelectorAll('tr')).filter(isVisible);
         if (rows.length < 2) continue;
@@ -4070,7 +4220,7 @@ const KML_LOADER_JS = `(() => {
         if (vndCostIdx >= 0) {
           for (let r = rows.length - 1; r >= 1; r--) {
             const cells = rows[r].querySelectorAll('td, th');
-            if (cells[vndCostIdx]) {
+            if (cells[vndCostIdx] && isPureNumericText(cells[vndCostIdx].innerText || cells[vndCostIdx].textContent)) {
               const n = parseKmlNumber(cells[vndCostIdx].innerText || cells[vndCostIdx].textContent);
               if (isFinite(n)) return { value: Math.round(n), source: 'table:vnd_cost_col' };
             }
@@ -4085,8 +4235,11 @@ const KML_LOADER_JS = `(() => {
             const cells = rows[r].querySelectorAll('td, th');
             const cText = normalizeText(cells[currIdx] ? cells[currIdx].innerText : '');
             if (cText === 'vnd' || cText.startsWith('vnd ')) {
-              const n = parseKmlNumber(cells[costColIdx] ? cells[costColIdx].innerText : '');
-              if (isFinite(n)) return { value: Math.round(n), source: 'table:curr_x_cost' };
+              const rawVal = cells[costColIdx] ? cells[costColIdx].innerText : '';
+              if (isPureNumericText(rawVal)) {
+                const n = parseKmlNumber(rawVal);
+                if (isFinite(n)) return { value: Math.round(n), source: 'table:curr_x_cost' };
+              }
             }
           }
         }
@@ -4098,8 +4251,11 @@ const KML_LOADER_JS = `(() => {
             const cells = rows[r].querySelectorAll('td, th');
             const firstLabel = normalizeText(cells[0] ? cells[0].innerText : '');
             if (firstLabel === 'cost' || firstLabel === 'total cost' || firstLabel === 'ap' || firstLabel === 'payable' || firstLabel.includes('应付')) {
-              const n = parseKmlNumber(cells[vndColIdx] ? cells[vndColIdx].innerText : '');
-              if (isFinite(n)) return { value: Math.round(n), source: 'table:cost_row_x_vnd_col' };
+              const rawVal = cells[vndColIdx] ? cells[vndColIdx].innerText : '';
+              if (isPureNumericText(rawVal)) {
+                const n = parseKmlNumber(rawVal);
+                if (isFinite(n)) return { value: Math.round(n), source: 'table:cost_row_x_vnd_col' };
+              }
             }
           }
         }
@@ -4165,7 +4321,7 @@ const KML_LOADER_JS = `(() => {
     const isCostMode = mode === 'booking_cost';
 
     try {
-      // Cost & Sell sync mode (Booking -> Upload Cost): go straight to Billing POD and read both VND cost and VND sell
+      // Cost & Sell sync mode (Booking -> Upload Cost): go straight to Billing POD and read exact VND cost & VND sell with stability confirmation
       if (isCostMode) {
         updateHud('Đang mở Billing POD' + label + ' (' + (jobCode || '') + ') để lấy VND Cost & VND Sell...', 40, true);
 
@@ -4184,67 +4340,83 @@ const KML_LOADER_JS = `(() => {
         let sellSource = 'no_billing_pod_tab';
 
         if (billingPodTab) {
-          clickEl(billingPodTab, false);
-          await sleep(500);
+          const clickTarget = billingPodTab.closest('a') || billingPodTab;
+          clickEl(clickTarget, false);
+          await sleep(600);
 
-          let activePanel = getActiveTabPanel(document, billingPodTab);
+          let lastSignature = '';
+          let stableTicks = 0;
           let zeroConfirmTicks = 0;
 
-          for (let i = 0; i < 34; i++) {
-            activePanel = getActiveTabPanel(document, billingPodTab);
+          for (let i = 0; i < 40; i++) {
+            // Ensure Billing POD tab actually switched to selected state
+            if (!isTabSelected(billingPodTab)) {
+              clickEl(clickTarget, false);
+              await sleep(450);
+              continue;
+            }
+
+            const activePanel = getActiveTabPanel(document, billingPodTab);
             const loading = isPanelStillLoading(activePanel);
-            const foundCost = !loading ? extractBillingPodVndCost(activePanel) : null;
-            const foundSell = !loading ? extractBillingPodVndSell(activePanel) : null;
 
-            if (foundCost && isFinite(foundCost.value)) {
-              vndCost = foundCost.value;
-              costFound = true;
-              costSource = foundCost.source;
-            }
-            if (foundSell && isFinite(foundSell.value)) {
-              vndSell = foundSell.value;
-              sellFound = true;
-              sellSource = foundSell.source;
-            }
+            if (!loading && activePanel) {
+              // Strictly prefer the exact "VND cost:" / "VND sell:" summary block first
+              const exactCost = extractExactBillingPodMetric(activePanel, 'cost');
+              const exactSell = extractExactBillingPodMetric(activePanel, 'sell');
 
-            if (costFound && sellFound) {
-              if (vndCost > 0 && vndSell > 0) {
-                break;
+              if (exactCost && isFinite(exactCost.value)) {
+                vndCost = exactCost.value;
+                costFound = true;
+                costSource = exactCost.source;
               }
-              // When either value reads 0.00, wait 2 extra ticks (~700ms) so AJAX summary finishes updating if still initializing
-              zeroConfirmTicks++;
-              if (zeroConfirmTicks >= 3) {
-                break;
+              if (exactSell && isFinite(exactSell.value)) {
+                vndSell = exactSell.value;
+                sellFound = true;
+                sellSource = exactSell.source;
               }
-            }
 
-            const panelText = normalizeText(
-              getPanelSearchRoots(activePanel)
-                .map((r) => r.innerText || '')
-                .join(' ')
-            );
-            if (!loading && panelText.length > 30 && i >= 12) {
-              if (!costFound) {
-                const finalCost = extractBillingPodVndCost(activePanel);
-                if (finalCost && isFinite(finalCost.value)) {
-                  vndCost = finalCost.value;
-                  costFound = true;
-                  costSource = finalCost.source;
+              if (exactCost && exactSell) {
+                const sig = exactCost.value + '|' + exactSell.value;
+                if (sig === lastSignature) {
+                  stableTicks++;
                 } else {
+                  lastSignature = sig;
+                  stableTicks = 1;
+                }
+
+                if (exactCost.value > 0 && exactSell.value > 0 && stableTicks >= 2) {
+                  break;
+                }
+                if (exactCost.value === 0) {
+                  // Confirm 5 consecutive settled ticks (~1.75s) so AJAX never gets mistaken for 0.00
+                  zeroConfirmTicks++;
+                  if (zeroConfirmTicks >= 5 && stableTicks >= 3) {
+                    break;
+                  }
+                } else if (stableTicks >= 4) {
+                  // e.g. cost > 0 and sell === 0 (settled)
+                  break;
+                }
+              } else if (i >= 18) {
+                // Fallback after waiting ~6.3s if page has no standard summary block
+                const fallbackCost = exactCost || extractBillingPodVndCost(activePanel);
+                const fallbackSell = exactSell || extractBillingPodVndSell(activePanel);
+                if (fallbackCost && isFinite(fallbackCost.value)) {
+                  vndCost = fallbackCost.value;
+                  costFound = true;
+                  costSource = fallbackCost.source;
+                } else if (!costFound) {
                   costSource = 'not_found_in_billing_pod';
                 }
-              }
-              if (!sellFound) {
-                const finalSell = extractBillingPodVndSell(activePanel);
-                if (finalSell && isFinite(finalSell.value)) {
-                  vndSell = finalSell.value;
+                if (fallbackSell && isFinite(fallbackSell.value)) {
+                  vndSell = fallbackSell.value;
                   sellFound = true;
-                  sellSource = finalSell.source;
-                } else {
+                  sellSource = fallbackSell.source;
+                } else if (!sellFound) {
                   sellSource = 'not_found_in_billing_pod';
                 }
+                break;
               }
-              break;
             }
             await sleep(350);
           }
